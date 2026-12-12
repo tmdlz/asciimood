@@ -54,12 +54,12 @@ No account. The link is an anonymous id the plugin makes for itself, and the pag
 | | Free | Pro |
 |---|---|---|
 | The plugin, complete | ✅ forever | ✅ |
-| A library of free animations | ✅ | ✅ |
+| 7 free animations, one per state | ✅ | ✅ |
 | Works on Mac, Linux, Windows | ✅ | ✅ |
-| The Pro animations | | ✅ |
+| All the other animations, and every new one | | ✅ |
 | Price | 0 € | 9 €, once, for 3 computers |
 
-Free is not a trial: it is the whole tool, and it stays free. Pro only adds more animations. Bought Pro? Type `/asciimood` followed by the key from your purchase email (`/asciimood ASCIIMOOD-…`).
+7 free animations, one per state; the rest with Pro. The free ones: Robot waiting (idle), Bolt (thinking), Scanner (reading), Character rain (writing), Robot (running), Robot error (error), Loading success (done). The plugin itself is complete and stays free. Pick a Pro animation without a key and the free one of that state plays instead. Bought Pro? Type `/asciimood` followed by the key from your purchase email (`/asciimood ASCIIMOOD-…`).
 
 ## Commands
 
@@ -67,7 +67,7 @@ Free is not a trial: it is the whole tool, and it stays free. Pro only adds more
 |---|---|
 | `/asciimood` | Opens your studio to choose animations |
 | `/asciimood demo` | Plays a made-up session with your setup. No model call, no tokens |
-| `/asciimood tour` | Walks the whole library, 4 seconds each (`/asciimood tour 6` for 6 seconds, add `clean` to hide the frame) |
+| `/asciimood tour` | Walks the animations you can play, 4 seconds each (`/asciimood tour 6` for 6 seconds, add `clean` to hide the frame) |
 | `/asciimood stop` | Ends a demo or a tour |
 
 ## Updating
@@ -82,7 +82,7 @@ Then restart Claude Code.
 ## What it does on your computer, and what it sends
 
 - The animations are drawn locally, inside Claude Code. The plugin does not read your files, and it never sends your code, your prompts or Claude's output anywhere.
-- On first run it makes itself a random id (a UUID, not tied to your name, email or machine). It sends only that id to `asciimood.com` to read your animation picks, and, if you bought Pro, to fetch the Pro animations.
+- On first run it makes itself a random id (a UUID, not tied to your name, email or machine). It sends only that id to `asciimood.com` to read your animation picks, and to fetch the animations that are not built into the plugin (five of the free ones, and the Pro ones if you bought Pro).
 - `/asciimood` opens your setup page in your browser. Nothing else is opened or run.
 - The only host it contacts is `asciimood.com`. Full details: [asciimood.com/privacy](https://asciimood.com/privacy/).
 

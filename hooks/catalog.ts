@@ -39,7 +39,7 @@ export const CATALOG: Entry[] = [
   { id: 'lava', name: 'Lava lamp', note: 'wax blobs rising and sinking', hues: [15, 350], dur: 10 },
   { id: 'wire-cube', anim: 'cube', name: 'Cube', note: 'a wireframe cube tumbling', hues: [60, 100], dur: 8 },
   { id: 'gull', name: 'Gull', note: 'a gull head-on, gliding, then three wingbeats', hues: [195, 225], dur: 6 },
-  { id: 'horse', name: 'Horse', note: "Muybridge's 1878 gallop, in ASCII", hues: [25, 45], dur: 1.5 },
+  { id: 'horse', name: 'Horse', note: "Muybridge's 1878 gallop, in ASCII", hues: [25, 45], dur: 1.6 },
   { id: 'white-cat', anim: 'dotcat', name: 'White cat', note: 'a white cat in dots, blinking', hues: [0, 0], ink: 0xf3f0e9, dur: 4 },
   { id: 'bolt', name: 'Bolt', note: 'a thick, leaning lightning bolt making one full turn on its axis', hues: [0, 0], ink: 0xeeece6, ground: 0x0b0b0e, dur: 6 },
   { id: 'cup-of-tea', anim: 'cup', name: 'Cup of tea', note: 'a steaming mug of tea in dense letters, rings spreading on the tea', hues: [0, 0], ink: 0xece8df, ground: 0x0b0b0e, dur: 6 },
@@ -56,6 +56,20 @@ export const CATALOG: Entry[] = [
 ]
 
 export const BY_ID = new Map(CATALOG.map(entry => [entry.id, entry]))
+
+/**
+ * The free animations: one for each thing Claude does. Everything else is Asciimood Pro.
+ * Two are drawn in this plugin; the others are fetched from asciimood.com, which sends them to every device.
+ */
+export const FREE_IDS: ReadonlySet<string> = new Set(['bolt', 'scanner', 'char-rain', 'robot', 'robot-error', 'loading-success', 'robot-waiting'])
+let licensed = false
+/** Whether this device has Asciimood Pro (asciimood.com sent it the paid catalogue). */
+export const isLicensed = (): boolean => licensed
+/**
+ * Whether this device may play `entry`. A drawing built into the plugin is free only if it is one of
+ * the seven; a fetched one is in the catalogue only when asciimood.com allows it for this device.
+ */
+export const isPlayable = (entry: Entry): boolean => licensed || entry.remote === true || FREE_IDS.has(entry.id)
 
 /**
  * Asciimood Pro. Its drawings are not in this plugin: asciimood.com renders each loop
@@ -78,6 +92,7 @@ const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFin
  */
 export function setRemote(free: unknown, pro: unknown): void {
   for (const entry of PRO.splice(0)) BY_ID.delete(entry.id)
+  licensed = Array.isArray(pro)
   take(free, false)
   take(pro, true)
 }
@@ -98,13 +113,23 @@ function take(raw: unknown, isPro: boolean): void {
 
 /** The animation each state plays until the person picks another on asciimood.com. */
 export const DEFAULTS: Record<AgentState, string> = {
-  idle: 'sleeping-cat',
+  idle: 'robot-waiting',
   think: 'bolt',
-  read: 'helix',
+  read: 'scanner',
   write: 'char-rain',
-  run: 'checker-tunnel',
-  error: 'fire',
-  done: 'waves',
+  run: 'robot',
+  error: 'robot-error',
+  done: 'loading-success',
+}
+/** The free drawing built into the plugin that stands in while a state's own animation is not here yet (first seconds, offline). */
+export const FALLBACK: Record<AgentState, string> = {
+  idle: 'bolt',
+  think: 'bolt',
+  read: 'char-rain',
+  write: 'char-rain',
+  run: 'char-rain',
+  error: 'bolt',
+  done: 'bolt',
 }
 
 /**
@@ -131,12 +156,15 @@ const isNeutral = (c: number): boolean => {
  */
 const shaded = (chars: string[], entry: Entry, W: number, H: number): Frame => {
   const fg = new Uint32Array(W * H)
-  const [h1, h2] = entry.hues
+  // The website shades between the two colours themselves (a canvas gradient), not along the hue
+  // wheel: 15 -> 350 stays warm instead of crossing green and blue (Lava lamp, Never rest, Plasma).
+  const a = hsl(entry.hues[0], 0.75, 0.68), b = hsl(entry.hues[1], 0.75, 0.68)
+  const mix = (k: number, shift: number): number => Math.round(((a >> shift) & 255) * (1 - k) + ((b >> shift) & 255) * k)
   const ink = entry.ink !== undefined && isNeutral(entry.ink) ? DEFAULT_COLOR : entry.ink
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const k = (x / W) * 0.6 + (y / H) * 0.4
-      fg[y * W + x] = ink ?? hsl(h1 + (h2 - h1) * k, 0.75, 0.68)
+      fg[y * W + x] = ink ?? ((mix(k, 16) << 16) | (mix(k, 8) << 8) | mix(k, 0))
     }
   }
   return { chars, fg }

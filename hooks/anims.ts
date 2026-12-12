@@ -326,7 +326,74 @@ const unpack = (s, n) => {
   return q;
 };
 const reels = {};
-const footage = (id, data = FOOTAGE) => (p, W, H) => {
+const stickyLoop = (FOOTAGE, clip, reel, W, H) => {
+  const HOLD = 1.6, SLACK = 0.05; // keep the previous character while its error <= best * HOLD + SLACK
+  const [SX, SY] = FOOTAGE.sub, cells = SX * SY, G = FOOTAGE.chars.length, n = clip.frames.length, shapes = reel.shapes;
+  const cw = Math.max(clip.w / (W * 0.94), clip.h / (H * 0.92 * 2));
+  const ox = (W - clip.w / cw) / 2, oy = (H - clip.h / cw / 2) / 2;
+  const v = new Float32Array(cells), err = new Float32Array(G);
+  let prev = new Int16Array(W * H).fill(-1), loop = [];
+  const one = (f) => {
+    const at = (a, b) => (a < 0 || b < 0 || a >= clip.w || b >= clip.h ? 0 : f[b * clip.w + a] / 15);
+    const ink = (x, y) => {
+      x -= 0.5; y -= 0.5;
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    const cur = new Int16Array(W * H).fill(-1);
+    for (let r = 0; r < H; r++) for (let q = 0; q < W; q++) {
+      let sum = 0;
+      for (let sy = 0; sy < SY; sy++) for (let sx = 0; sx < SX; sx++) {
+        const a = ink((q - ox + (sx + 0.5) / SX) * cw, (r - oy + (sy + 0.5) / SY) * cw * 2) * 0.62;
+        v[sy * SX + sx] = a; sum += a;
+      }
+      if (sum / cells < 0.04) continue;
+      const best = [[Infinity, 0], [Infinity, 0], [Infinity, 0]];
+      for (let g = 0; g < G; g++) {
+        let e = 0;
+        for (let i = 0, o = g * cells; i < cells; i++) { const t = v[i] - shapes[o + i]; e += t * t; }
+        err[g] = e;
+        if (e < best[2][0]) { best[2] = [e, g]; best.sort((a, b) => a[0] - b[0]); }
+      }
+      const was = prev[r * W + q];
+      if (was >= 0 && err[was] <= best[0][0] * HOLD + SLACK) { cur[r * W + q] = was; continue; }
+      const near = best.filter(([e]) => e <= best[0][0] * 1.25 + 0.03);
+      cur[r * W + q] = near[Math.floor(hash(q, r, 77) * near.length)][1];
+    }
+    return cur;
+  };
+  // The website works the whole loop out in one go; here that would hold the terminal still for up
+  // to a few seconds at a large size, so it is done a few pictures at a time: `step` works for
+  // about `ms` milliseconds, and `at(k)` gives picture k from the newest pass that has it.
+  const text = (c) => {
+    let s = "";
+    for (let r = 0; r < H; r++) { for (let q = 0; q < W; q++) { const g = c[r * W + q]; s += g < 0 ? " " : FOOTAGE.chars[g]; } if (r < H - 1) s += "\n"; }
+    return s;
+  };
+  let next = [], turn = 0, done = false, strings = [];
+  const step = (ms) => {
+    const until = Date.now() + ms;
+    do {
+      prev = one(reel.frames[next.length]); next.push(prev);
+      if (next.length === n) {
+        const same = loop.length && next.every((c, k) => c.every((g, i) => g === loop[k][i]));
+        loop = next; next = []; strings = []; turn++;
+        if (same || turn >= 6) { done = true; strings = loop.map(text); loop = []; prev = null; return; }
+      }
+    } while (Date.now() < until);
+  };
+  const at = (k) => {
+    if (!done) step(10);
+    if (done) return strings[k];
+    const c = next[k] ?? loop[k] ?? next[next.length - 1];
+    return (strings[k] && !next[k]) ? strings[k] : (next[k] ? text(c) : (strings[k] = text(c)));
+  };
+  return { at };
+};
+// sticky (the horse): a cell keeps the character it had on the previous picture while that
+// character still fits, so a steady outline does not shimmer. The whole loop is worked out
+// once per size, going round until the last picture hands over to the first.
+const footage = (id, data = FOOTAGE, sticky = false) => (p, W, H) => {
   const FOOTAGE = data, clip = FOOTAGE.clips[id];
   if (!clip) return out(grid(W, H));
   const [SX, SY] = FOOTAGE.sub, cells = SX * SY;
@@ -334,7 +401,17 @@ const footage = (id, data = FOOTAGE) => (p, W, H) => {
   if (!reel) {
     const n = FOOTAGE.chars.length, shapes = new Float32Array(n * cells);
     for (let i = 0; i < shapes.length; i++) shapes[i] = parseInt(FOOTAGE.shapes[i], 16) / 15;
-    reel = reels[id] = { frames: clip.frames.map((s) => unpack(s, clip.w * clip.h)), shapes, size: "", drawn: [] };
+    reel = reels[id] = { frames: clip.frames.map((s) => unpack(s, clip.w * clip.h)), shapes, size: "", drawn: [], loops: new Map() };
+  }
+  if (sticky) {
+    const key = W + "x" + H, n = clip.frames.length;
+    let loop = reel.loops.get(key);
+    if (!loop) {
+      loop = stickyLoop(FOOTAGE, clip, reel, W, H);
+      reel.loops.set(key, loop);
+      if (reel.loops.size > 8) reel.loops.delete(reel.loops.keys().next().value);
+    }
+    return loop.at(((Math.floor(p * n + 1e-6) % n) + n) % n);
   }
   if (reel.size !== W + "x" + H) { reel.size = W + "x" + H; reel.drawn = []; }
   const k = Math.floor(p * clip.frames.length) % clip.frames.length;
@@ -374,7 +451,7 @@ const footage = (id, data = FOOTAGE) => (p, W, H) => {
 
 // A horse at full gallop: Eadweard Muybridge's The Horse in Motion (1878),
 // public domain, fifteen photographs a stride.
-A.horse = footage("horse");
+A.horse = footage("horse", FOOTAGE, true);
 
 // A cat face-on, drawn as a lattice of dots like a dot-matrix print: each cell
 // holds two dots, one above the other (":", or "˙" / "." for one), so any font draws it.

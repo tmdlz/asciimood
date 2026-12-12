@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { BoxProps, ElementConstructor, EngineInterface, RasterProps, Register, RenderChildren, TextProps, Timer } from 'claude-code'
 
-import { BY_ID, CATALOG, DEFAULTS, PRO, dissolve, proFrames, proSize, render, setRemote, toCells } from './catalog.ts'
+import { BY_ID, CATALOG, DEFAULTS, FALLBACK, PRO, dissolve, isPlayable, proFrames, proSize, render, setRemote, toCells } from './catalog.ts'
 import type { Entry, Frame } from './catalog.ts'
 import type { AgentState, AsciimoodAgent, AsciimoodPrefs, AsciimoodView } from '../types'
 
@@ -90,7 +90,7 @@ function statusLine({ Box, Text }: Els, state: AgentState, detail: string, hint:
       <Text color={STATE_COLORS[state]}>● </Text>
       <Text bold>{LABELS[state]}</Text>
       <Text dimColor>{detail === '' ? '' : `  ${detail}`}</Text>
-      <Text dimColor>{`  ·  ${elapsed(Date.now() - turnStartedAt)}  ·  ${current().name}${hint === '' ? '' : `  ·  ${hint}`}`}</Text>
+      <Text dimColor>{`  ·  ${elapsed(Date.now() - turnStartedAt)}  ·  ${current().name}${hint === '' ? '' : `  ·  ${lockedName() === undefined ? hint : `${lockedName()} is Pro: /asciimood`}`}`}</Text>
     </Box>
   )
 }
@@ -125,41 +125,101 @@ const DEMO: [AgentState, string, number][] = [
 ]
 const sites = new Map<string, Site>()
 
-const currentId = (): string => {
+/** What the setup asks for in `state`, playable on this device or not. */
+const wantedId = (state: AgentState = now.state): string => {
   if (touring !== undefined) return touring
   if (chosen.mode === 'one') return chosen.one
   if (chosen.mode === 'shuffle' && shuffled !== undefined) return shuffled
-  return chosen.perState[now.state] ?? DEFAULTS[now.state]
+  return chosen.perState[state] ?? DEFAULTS[state]
+}
+const playable = (id: string): Entry | undefined => {
+  const entry = BY_ID.get(id)
+  return entry !== undefined && isPlayable(entry) ? entry : undefined
+}
+/** The built-in free drawing that always plays: the last resort for a state. */
+const fallback = (state: AgentState = now.state): Entry => BY_ID.get(FALLBACK[state]) ?? wrapAt(CATALOG, 0)
+/** What plays: the choice if this device may play it, else the state's free animation. */
+const currentId = (): string => (playable(wantedId()) ?? playable(DEFAULTS[now.state]) ?? fallback()).id
+/** The name of a Pro animation the setup asks for on a device without Pro. */
+const lockedName = (): string | undefined => {
+  const entry = BY_ID.get(wantedId())
+  return entry !== undefined && !isPlayable(entry) ? entry.name : undefined
 }
 /** The item `i` places along `list`, wrapping round both ends. */
 const wrapAt = <T,>(list: readonly T[], i: number): T => list[((i % list.length) + list.length) % list.length] as T
-const current = (): Entry => BY_ID.get(currentId()) ?? wrapAt(CATALOG, 0)
+const current = (): Entry => BY_ID.get(currentId()) ?? fallback()
 
-// Pro frames asked of asciimood.com, by `<id>@<size>`, and when: a refusal waits a minute.
-const asked = new Map<string, number>()
-const PRO_RETRY_MS = 60_000
-const PRO_KEEP = 6
+// Frames asked of asciimood.com, by `<id>@<size>`: when, and how many times without success.
+// A failed ask is tried again soon, then less and less often; a refusal (no license) waits the longest.
+const asked = new Map<string, { at: number; tries: number; isPending: boolean }>()
+const RETRY_MS = [2_000, 5_000, 15_000, 60_000]
+const PRO_KEEP = 32
 
-/** Whether a Pro animation's frames for W x H are here; if not, asks for them. */
-function hasFrames($: EngineInterface, entry: Entry, W: number, H: number): boolean {
-  const size = proSize(W, H)
+/** Whether a fetched animation's frames for `size` are here; if not, asks for them. */
+function hasFrames($: EngineInterface, entry: Entry, size: string): boolean {
   const key = `${entry.id}@${size}`
   if (proFrames.has(key)) return true
-  if (Date.now() - (asked.get(key) ?? 0) < PRO_RETRY_MS) return false
-  asked.set(key, Date.now())
+  const was = asked.get(key)
+  if (was !== undefined && (was.isPending || Date.now() - was.at < (RETRY_MS[Math.min(was.tries, RETRY_MS.length) - 1] ?? 0))) return false
+  const ask = { at: Date.now(), tries: (was?.tries ?? 0) + 1, isPending: true }
+  asked.set(key, ask)
   void $.http.fetch(`${SITE_URL}/api/pro/frames/${entry.id}/${size}?d=${device}`).then(got => {
-    if (!got.ok) return
+    ask.isPending = false
+    ask.at = Date.now()
+    if (!got.ok) {
+      if (got.status === 403 || got.status === 404) ask.tries = RETRY_MS.length // not for this device, or not built: no hurry
+      return
+    }
+    asked.delete(key)
     const oldest = proFrames.keys().next()
     if (proFrames.size >= PRO_KEEP && oldest.done !== true) proFrames.delete(oldest.value)
     proFrames.set(key, got.text.split('\f').map(frame => frame.split('\n')))
-  }).catch(() => undefined)
+  }).catch(() => {
+    ask.isPending = false
+    ask.at = Date.now()
+  })
   return false
 }
 
+// The sizes the animation was last drawn at, kept between sessions: frames are fetched for them
+// as the session starts, before the first turn needs them.
+const sizes: string[] = []
+/**
+ * Fetches ahead the frames of every state's animation (the choice and the free default), at each size
+ * in use, so a change of state plays at once instead of waiting for its first frame to be asked.
+ */
+function prefetch($: EngineInterface) {
+  const want = new Set<string>()
+  for (const state of STATES) {
+    want.add(touring === undefined ? wantedId(state) : touring)
+    want.add(DEFAULTS[state])
+  }
+  for (const id of want) {
+    const entry = playable(id)
+    if (entry?.remote !== true) continue
+    for (const size of sizes) hasFrames($, entry, size)
+  }
+}
+function noteSize($: EngineInterface, size: string) {
+  if (sizes[0] === size) return
+  const at = sizes.indexOf(size)
+  if (at >= 0) sizes.splice(at, 1)
+  sizes.unshift(size)
+  sizes.splice(3)
+  void $.store.set('sizes', [...sizes])
+  prefetch($)
+}
+
 const frameFor = ($: EngineInterface, site: Site): Frame => {
+  const size = proSize(site.W, site.H)
+  noteSize($, size)
+  // A fetched animation plays once its frames for this size are here: till then the state's free
+  // animation if that one is here, else the drawing built into the plugin.
   let entry = current()
-  // A Pro or newer free animation plays once its frames for this size are here: the state's default till then.
-  if (entry.remote === true && !hasFrames($, entry, site.W, site.H)) entry = BY_ID.get(DEFAULTS[now.state]) ?? wrapAt(CATALOG, 0)
+  if (entry.remote === true && !hasFrames($, entry, size)) {
+    const usual = playable(DEFAULTS[now.state])
+    entry = usual !== undefined && (usual.remote !== true || hasFrames($, usual, size)) ? usual : fallback()
+  }
   const frame = render(entry, playhead, site.W, site.H)
   if (site.shown !== undefined && entry.id !== site.shownId) site.fade = { from: site.shown, at: Date.now() }
   site.shownId = entry.id
@@ -191,6 +251,7 @@ async function tick($: EngineInterface) {
   // The status line shows the turn's elapsed time: redraw it once a second.
   const second = Math.floor(at / 1000)
   if (second !== lastSecond && now.state !== 'idle' && now.state !== 'done') $.ui.invalidate('ui.render')
+  if (second !== lastSecond) prefetch($) // cheap: only what is missing and due is asked
   lastSecond = second
   playhead += (at - lastTick) / 1000
   lastTick = at
@@ -204,7 +265,7 @@ async function tick($: EngineInterface) {
 
 async function setAgent($: EngineInterface, state: AgentState, detail = '') {
   if (state !== now.state && chosen.mode === 'shuffle') {
-    const others = [...CATALOG, ...PRO].filter(entry => entry.id !== currentId())
+    const others = [...CATALOG, ...PRO].filter(entry => isPlayable(entry) && entry.id !== currentId())
     shuffled = wrapAt(others, Math.floor(Math.random() * others.length)).id
   }
   now = { state, detail }
@@ -272,6 +333,8 @@ async function takeRemote($: EngineInterface, free: unknown, pro: unknown) {
   setRemote(free, pro)
   await $.store.set('free', free ?? null)
   await $.store.set('pro', pro ?? null)
+  prefetch($)
+  $.ui.invalidate('ui.render') // what may play has changed (Pro on or off): redraw the line
 }
 
 /** Turns Pro on for this device with the key from the purchase email; says how it went. */
@@ -312,6 +375,7 @@ async function pull($: EngineInterface): Promise<boolean> {
   shuffled = undefined
   await update($, prefs, () => chosen)
   await $.store.set('prefs', chosen)
+  prefetch($) // the new picks, before the next change of state needs them
   return true
 }
 
@@ -331,9 +395,9 @@ function pollFast($: EngineInterface) {
 }
 
 const describe = (): string =>
-  chosen.mode === 'one' ? `${BY_ID.get(chosen.one)?.name} for everything`
+  chosen.mode === 'one' ? `${BY_ID.get(chosen.one)?.name ?? 'your pick'} for everything`
   : chosen.mode === 'shuffle' ? 'shuffle'
-  : `${BY_ID.get(chosen.perState.think ?? DEFAULTS.think)?.name} while thinking…`
+  : `${BY_ID.get(chosen.perState.think ?? DEFAULTS.think)?.name ?? 'your picks'} while thinking…`
 
 /** Opens the setup page in the person's browser; resolves whether it could. */
 async function openInBrowser($: EngineInterface, url: string): Promise<boolean> {
@@ -386,6 +450,9 @@ export const register: Register = on => {
     await update($, prefs, () => chosen)
     now = await read($, agent)
     await ensureDevice($)
+    const lastSizes = (await $.store.get('sizes')) as unknown
+    if (Array.isArray(lastSizes)) sizes.splice(0, sizes.length, ...lastSizes.filter((v): v is string => typeof v === 'string' && /^\d{2,3}x\d{2}$/.test(v)).slice(0, 3))
+    prefetch($)
     await $.command.register({
       name: 'asciimood',
       description: 'Choose your Asciimood animations on asciimood.com (or: your Pro key to turn Pro on; demo, tour, stop to film)',
@@ -415,7 +482,7 @@ export const register: Register = on => {
       else {
         const seconds = Number(rest.find(word => /^\d+(\.\d+)?$/.test(word)) ?? 4)
         isClean = rest.includes('clean')
-        playTour($, CATALOG, Math.max(1, seconds) * 1000)
+        playTour($, [...CATALOG, ...PRO].filter(isPlayable), Math.max(1, seconds) * 1000)
       }
       if (e.presentation?.isFullscreen !== true) {
         await update($, view, () => ({ isOpen: true }))

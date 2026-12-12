@@ -72,7 +72,8 @@ test('/asciimood opens this device\'s page on asciimood.com and picks up what is
   await clock.advance(3_500)
   expect(asked).toContain('https://asciimood.com/api/setup/0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
   const ui = await $.ui.mount(SPINNER)
-  expect(await ui.find({ type: 'Text', text: /Fire/ })).toBeDefined()
+  // Fire is Pro and this device has no license: the free animation plays and the line says why
+  expect(await ui.find({ type: 'Text', text: /Bolt.*Fire is Pro: \/asciimood/ })).toBeDefined()
 })
 
 test('a setup from the website is checked: unknown animations keep their defaults', async ($, on) => {
@@ -169,7 +170,8 @@ test('a Pro animation plays from frames asciimood.com sends a licensed device, a
 
   isLicensed = false
   await clock.advance(3_500)
-  expect(await ui.find({ type: 'Text', text: /Sleeping cat/ })).toBeDefined()
+  // the license is gone: Dragon leaves the catalogue, the free animation of the state plays (here the built-in one)
+  expect(await ui.find({ type: 'Text', text: /Bolt/ })).toBeDefined()
 })
 
 test('/asciimood with the Pro key from the email turns Pro on for this device', async ($, on) => {
@@ -224,4 +226,72 @@ test('a free animation added on asciimood.com since this release plays on any de
   expect(await ui.find({ type: 'Text', text: /Golden whistle/ })).toBeDefined()
   await clock.advance(200)
   expect(asked).toContain('https://asciimood.com/api/pro/frames/golden-whistle/96x28?d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+})
+
+const DEVICE = '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43'
+const FREE7 = [
+  { id: 'scanner', name: 'Scanner', note: 'a scanner', dur: 4, hues: [0, 0] },
+  { id: 'robot', name: 'Robot', note: 'a robot typing', dur: 4, hues: [0, 0] },
+  { id: 'robot-error', name: 'Robot error', note: 'a robot hit by an error', dur: 4, hues: [0, 0] },
+  { id: 'robot-waiting', name: 'Robot waiting', note: 'a robot waiting', dur: 4, hues: [0, 0] },
+  { id: 'loading-success', name: 'Loading success', note: 'a bar filling', dur: 4, hues: [0, 0] },
+]
+const loop = (ch: string) => [0, 1].map(() => Array.from({ length: 28 }, () => ch.repeat(96)).join('\n')).join('\f')
+
+test('only seven animations are free: a built-in one outside them needs Pro, and plays with it', async ($, on) => {
+  mock.store(on, { device: DEVICE })
+  const clock = mock.clock(on)
+  mock.env(on, {})
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('ui.toast', async () => ({ value: undefined }))
+  let isLicensed = false
+  on('http.fetch', async (_, e) => {
+    if (e.url.includes('/api/pro/frames/')) return { value: { status: 200, ok: true, headers: {}, text: loop('S') } }
+    const body = { setup: { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, free: { catalog: FREE7 }, ...(isLicensed ? { pro: { catalog: [] } } : {}) }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
+  })
+  await $.command.run({ command: 'asciimood', args: '' })
+  await clock.advance(3_500)
+  const ui = await $.ui.mount(SPINNER)
+  expect(await ui.find({ type: 'Text', text: /Lava lamp is Pro: \/asciimood/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeUndefined()
+
+  isLicensed = true
+  await clock.advance(3_500)
+  expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /is Pro/ })).toBeUndefined()
+})
+
+test('two hues either side of red shade through red, as on the website, not through green and blue', async () => {
+  const lava = render({ ...BY_ID.get('lava')!, remote: undefined } as never, 0, 40, 12)
+  for (const i of [0, 200, 479]) {
+    const c = lava.fg[i]!, r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255
+    expect(r).toBeGreaterThan(g)
+    expect(r).toBeGreaterThan(b)
+  }
+})
+
+test('the horse gallops in 24 steady pictures a stride, worked out a little at a time', async () => {
+  const horse = BY_ID.get('horse')!
+  expect(horse.dur).toBe(1.6)
+  const shot = (k: number, W = 96, H = 28) => render(horse, (k / 24) * horse.dur + 0.001, W, H).chars.join('\n')
+  // never holds the terminal: a large size is drawn in slices, a picture at every call
+  let slowest = 0
+  for (let k = 0; k < 400; k++) {
+    const at = Date.now()
+    expect(shot(k % 24, 240, 64).replace(/\s/g, '').length).toBeGreaterThan(200)
+    slowest = Math.max(slowest, Date.now() - at)
+  }
+  console.log(`horse 240x64: slowest call ${slowest} ms`)
+  expect(slowest).toBeLessThan(150)
+  for (let k = 0; k < 400; k++) shot(k % 24) // until the loop has settled
+  const pictures = Array.from({ length: 24 }, (_, k) => shot(k))
+  expect(new Set(pictures).size).toBe(24)
+  expect(Array.from({ length: 24 }, (_, k) => shot(k))).toEqual(pictures)
+  // steady: from one picture to the next most inked cells keep their character
+  const a = pictures[3]!, b = pictures[4]!
+  let both = 0, same = 0
+  for (let i = 0; i < a.length; i++) if (a[i] !== ' ' && b[i] !== ' ' && a[i] !== '\n') { both++; if (a[i] === b[i]) same++ }
+  console.log(`horse: ${Math.round((same / both) * 100)} % of inked cells keep their character between two pictures`)
+  expect(same / both).toBeGreaterThan(0.5)
 })
