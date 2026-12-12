@@ -1,32 +1,74 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Asciimood: ASCII animations for Claude Code" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://asciimood.com"><b>asciimood.com</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#free-and-pro">Free and Pro</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
+
 # Asciimood
 
-Tired of watching code scroll by? Asciimood swaps the wall of tool calls in Claude Code for a looping ASCII animation that reacts to what the agent is doing: thinking, reading, writing, running a command, hitting an error, done. Errors and permission prompts always stay visible.
+**Make your terminal beautiful while Claude works.**
 
-Free. Every animation is drawn by Asciimood. → [asciimood.com](https://asciimood.com)
+Asciimood replaces the wall of tool calls in Claude Code with a looping ASCII animation that reacts to what the agent is doing: thinking, reading, writing, running a command, hitting an error, done. Errors and permission prompts always stay visible.
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Install Asciimood, pick an animation, watch it play in Claude Code" width="100%">
+</p>
 
 ## Install
 
-At the prompt of a Claude Code terminal session:
+Paste this at the prompt of a Claude Code session:
 
 ```
 /plugin install asciimood --marketplace tmdlz/asciimood
 ```
 
-Answer `y` to add the marketplace, press Enter to pick the user scope, and it's active.
+Press `Enter`, answer `y`, press `Enter` again. That's it.
 
-From a shell:
+<details>
+<summary>From a shell, or in the desktop app</summary>
 
 ```
 claude plugin install asciimood --marketplace tmdlz/asciimood
 ```
 
-In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `tmdlz/asciimood`, then Add plugin.
+Desktop app: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `tmdlz/asciimood`, then **Add plugin**.
+</details>
 
-## Choose your animations
+## Your first two minutes
 
-Type `/asciimood`. Your setup page opens on asciimood.com, linked to this Claude Code: pick an animation for each state (or one for everything, or shuffle). It plays here within seconds. No account: the link is an anonymous id the plugin makes for itself, and the page stores only your picks.
+| | |
+|---|---|
+| **1. Install** | Paste the command above. |
+| **2. Choose** | Type `/asciimood`. Your studio opens in the browser: pick an animation for each state, one for everything, or shuffle. |
+| **3. Watch** | Ask Claude anything and it plays. No message to send? `/asciimood demo` shows it without using a single token. |
 
-Bought Asciimood Pro? Type `/asciimood` followed by the key from your purchase email (`/asciimood ASCIIMOOD-…`): Pro turns on for this Claude Code, then pick your Pro animations with `/asciimood`.
+No account. The link is an anonymous id the plugin makes for itself, and the page stores only your picks.
+
+## Free and Pro
+
+| | Free | Pro |
+|---|---|---|
+| The plugin, complete | ✅ forever | ✅ |
+| A library of free animations | ✅ | ✅ |
+| Works on Mac, Linux, Windows | ✅ | ✅ |
+| The Pro animations | | ✅ |
+| Price | 0 € | 9 €, once, for 3 computers |
+
+Free is not a trial: it is the whole tool, and it stays free. Pro only adds more animations. Bought Pro? Type `/asciimood` followed by the key from your purchase email (`/asciimood ASCIIMOOD-…`).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/asciimood` | Opens your studio to choose animations |
+| `/asciimood demo` | Plays a made-up session with your setup. No model call, no tokens |
+| `/asciimood tour` | Walks the whole library, 4 seconds each (`/asciimood tour 6` for 6 seconds, add `clean` to hide the frame) |
+| `/asciimood stop` | Ends a demo or a tour |
 
 ## Updating
 
@@ -37,10 +79,17 @@ claude plugin update asciimood@asciimood
 
 Then restart Claude Code.
 
-## Filming a demo
+## What it does on your computer, and what it sends
 
-These run in the plugin alone: no model call, no tokens.
+- The animations are drawn locally, inside Claude Code. The plugin does not read your files, and it never sends your code, your prompts or Claude's output anywhere.
+- On first run it makes itself a random id (a UUID, not tied to your name, email or machine). It sends only that id to `asciimood.com` to read your animation picks, and, if you bought Pro, to fetch the Pro animations.
+- `/asciimood` opens your setup page in your browser. Nothing else is opened or run.
+- The only host it contacts is `asciimood.com`. Full details: [asciimood.com/privacy](https://asciimood.com/privacy/).
 
-- `/asciimood demo`: plays a made-up session (thinking, reading, writing, running, an error, done) with your setup.
-- `/asciimood tour`: walks the whole library, 4 seconds each. `/asciimood tour 6` gives each 6 seconds. Add `clean` (`/asciimood tour 3 clean`) to hide the frame and status line, so the animation fills the window.
-- `/asciimood stop`: ends it. Sending a real message ends it too.
+## License
+
+The plugin code is released under the [MIT license](LICENSE). The animations are drawn by Asciimood; Pro animations are sold separately on [asciimood.com](https://asciimood.com).
+
+---
+
+<p align="center">If Asciimood makes your terminal nicer, a ⭐ helps other people find it.</p>

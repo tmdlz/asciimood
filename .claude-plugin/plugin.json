@@ -1,10 +1,17 @@
 {
   "name": "asciimood",
-  "version": "0.27.1",
+  "version": "0.27.2",
   "description": "Looping ASCII animations that react to what Claude is doing. Choose them on asciimood.com.",
   "author": {
     "name": "Tom Daluzeau"
   },
   "homepage": "https://asciimood.com",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "repository": "https://github.com/tmdlz/asciimood",
+  "network": {
+    "hosts": [
+      "asciimood.com"
+    ]
+  }
 }
