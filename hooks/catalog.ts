@@ -19,9 +19,9 @@ export type Entry = {
   ink?: number
   /** The 0xRRGGBB ground the picture was drawn on (the website's); the terminal keeps its own. */
   ground?: number
-  /** Asciimood Pro: drawn on asciimood.com ahead of time, its frames fetched for a licensed device. */
-  pro?: true
-  /** Drawn on asciimood.com ahead of time and its frames fetched: every Pro one, and free ones added since this release. */
+  /** Won from a chest on asciimood.com: this person's card. */
+  won?: true
+  /** Drawn on asciimood.com ahead of time and its frames fetched: the cards won, and free ones added since this release. */
   remote?: true
 }
 
@@ -58,25 +58,26 @@ export const CATALOG: Entry[] = [
 export const BY_ID = new Map(CATALOG.map(entry => [entry.id, entry]))
 
 /**
- * The free animations: one for each thing Claude does. Everything else is Asciimood Pro.
- * Two are drawn in this plugin; the others are fetched from asciimood.com, which sends them to every device.
+ * The free animations: one for each thing Claude does. Every other one is won from chests on
+ * asciimood.com, one card per animation. Two are drawn in this plugin; the others are fetched
+ * from asciimood.com, which sends them to every device.
  */
 export const FREE_IDS: ReadonlySet<string> = new Set(['bolt', 'scanner', 'char-rain', 'robot', 'robot-error', 'loading-success', 'robot-waiting'])
-let licensed = false
-/** Whether this device has Asciimood Pro (asciimood.com sent it the paid catalogue). */
-export const isLicensed = (): boolean => licensed
+/** The cards this device's account has won (asciimood.com sends them once the device is linked). */
+let owned: ReadonlySet<string> = new Set()
+export const ownedIds = (): ReadonlySet<string> => owned
 /**
- * Whether this device may play `entry`. A drawing built into the plugin is free only if it is one of
- * the seven; a fetched one is in the catalogue only when asciimood.com allows it for this device.
+ * Whether this device may play `entry`: one of the seven, a card won, or a fetched one, which is
+ * in the catalogue only when asciimood.com sent it (a free one, or a card of this account).
  */
-export const isPlayable = (entry: Entry): boolean => licensed || entry.remote === true || FREE_IDS.has(entry.id)
+export const isPlayable = (entry: Entry): boolean => FREE_IDS.has(entry.id) || owned.has(entry.id) || entry.remote === true
 
 /**
- * Asciimood Pro. Its drawings are not in this plugin: asciimood.com renders each loop
- * ahead of time in a few sizes and sends a licensed device the frames, so here a Pro
- * animation is its catalogue entry plus the frames fetched for it.
+ * The animations fetched from asciimood.com: their drawings are not in this plugin.
+ * asciimood.com renders each loop ahead of time in a few sizes and sends the frames, so here such
+ * an animation is its catalogue entry plus the frames fetched for it.
  */
-export const PRO: Entry[] = []
+export const FETCHED: Entry[] = []
 // The sizes the frames come in (tools/pro/build.mjs): the biggest that fits is played, centred.
 const PRO_COLS = [48, 64, 80, 96, 112, 128, 144, 160, 184, 208, 240]
 const PRO_ROWS = [16, 20, 24, 28, 32, 40, 48, 56, 64]
@@ -84,29 +85,70 @@ const fitting = (sizes: number[], n: number): number => sizes.filter(s => s <= n
 export const proSize = (W: number, H: number): string => `${fitting(PRO_COLS, W)}x${fitting(PRO_ROWS, H)}`
 /** Frames fetched from asciimood.com, by `<id>@<size>`: each frame's lines. */
 export const proFrames = new Map<string, string[][]>()
+/** Their colours, one per cell, when the animation is drawn in colour (a `#amc1` loop). */
+export const proColors = new Map<string, { fg: Uint32Array; bgs: Uint32Array }[]>()
+const NONE = 0x01000000
+
+/**
+ * Keeps a loop asciimood.com sent for `key` (`<id>@<W>x<H>`): plain text frames split by \f, or a
+ * coloured loop (`#amc1`: a palette, then each frame's lines and its fg and bg colour runs, see
+ * tools/pro/colorframes.mjs in the site's repo).
+ */
+export function takeFrames(key: string, text: string): void {
+  const [W = 0, H = 0] = (key.split('@')[1] ?? '').split('x').map(Number)
+  proColors.delete(key)
+  if (!text.startsWith('#amc1\n')) {
+    proFrames.set(key, text.split('\f').map(frame => frame.split('\n')))
+    return
+  }
+  const nl = text.indexOf('\n', 6)
+  const palette = text.slice(6, nl).split(',').map(h => (h === '-' ? NONE : parseInt(h, 16)))
+  const unrun = (line: string): Uint32Array => {
+    const out = new Uint32Array(W * H).fill(NONE)
+    let k = 0
+    for (const tok of line.split(' ')) {
+      const star = tok.indexOf('*')
+      const c = palette[parseInt(star < 0 ? tok : tok.slice(0, star), 36)] ?? NONE
+      for (let m = star < 0 ? 1 : parseInt(tok.slice(star + 1), 36); m > 0 && k < out.length; m--) out[k++] = c
+    }
+    return out
+  }
+  const frames = text.slice(nl + 1).split('\f').map(f => f.split('\n'))
+  proFrames.set(key, frames.map(lines => lines.slice(0, H)))
+  proColors.set(key, frames.map(lines => ({ fg: unrun(lines[H] ?? ''), bgs: unrun(lines[H + 1] ?? '') })))
+}
+/** Forgets a loop (the cache keeps the last few). */
+export function dropFrames(key: string): void {
+  proFrames.delete(key)
+  proColors.delete(key)
+}
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const ID = /^[a-z0-9-]{1,40}$/
 /**
- * Takes the catalogues asciimood.com sent: the free animations added since this release, which
- * every device gets, and the Pro ones (none without a license, or once it is gone).
+ * Takes what asciimood.com sent: the free animations added since this release, which every
+ * device gets, and this account's cards ({ owned: ids, catalog: the fetched ones' entries }).
+ * Each call replaces the last: a card taken back (a refund) stops playing.
  */
-export function setRemote(free: unknown, pro: unknown): void {
-  for (const entry of PRO.splice(0)) BY_ID.delete(entry.id)
-  licensed = Array.isArray(pro)
+export function setRemote(free: unknown, cards: unknown): void {
+  for (const entry of FETCHED.splice(0)) BY_ID.delete(entry.id)
+  const c = (typeof cards === 'object' && cards !== null ? cards : {}) as { owned?: unknown; catalog?: unknown }
+  owned = new Set(Array.isArray(c.owned) ? c.owned.filter((id): id is string => typeof id === 'string' && ID.test(id)) : [])
   take(free, false)
-  take(pro, true)
+  take(c.catalog, true)
 }
-function take(raw: unknown, isPro: boolean): void {
+function take(raw: unknown, isWon: boolean): void {
   if (!Array.isArray(raw)) return
   for (const r of raw as Record<string, unknown>[]) {
     const { id, name, note, dur, hues, ink, ground } = r ?? {}
-    if (typeof id !== 'string' || !/^[a-z0-9-]{1,40}$/.test(id) || BY_ID.has(id)) continue
+    if (typeof id !== 'string' || !ID.test(id) || BY_ID.has(id)) continue
+    if (isWon && !owned.has(id)) continue
     if (typeof name !== 'string' || typeof note !== 'string' || !isNum(dur) || dur <= 0) continue
     const pair = Array.isArray(hues) && isNum(hues[0]) && isNum(hues[1]) ? ([hues[0], hues[1]] as [number, number]) : ([0, 0] as [number, number])
-    const entry: Entry = { id, name: name.slice(0, 40), note: note.slice(0, 200), hues: pair, dur, remote: true, ...(isPro ? { pro: true as const } : {}) }
+    const entry: Entry = { id, name: name.slice(0, 40), note: note.slice(0, 200), hues: pair, dur, remote: true, ...(isWon ? { won: true as const } : {}) }
     if (isNum(ink)) entry.ink = ink
     if (isNum(ground)) entry.ground = ground
-    PRO.push(entry)
+    FETCHED.push(entry)
     BY_ID.set(id, entry)
   }
 }
@@ -175,13 +217,34 @@ export const render = (entry: Entry, t: number, W: number, H: number): Frame => 
   const p = (t / entry.dur) % 1
   if (entry.remote === true) {
     const size = proSize(W, H)
-    const loop = proFrames.get(`${entry.id}@${size}`) ?? []
-    const lines = loop[Math.floor(p * loop.length)] ?? []
+    const key = `${entry.id}@${size}`
+    const loop = proFrames.get(key) ?? []
+    const at = Math.floor(p * loop.length)
+    const lines = loop[at] ?? []
     const [bw = W, bh = H] = size.split('x').map(Number)
-    const top = Math.floor((H - bh) / 2), left = ' '.repeat(Math.max(0, Math.floor((W - bw) / 2)))
-    return shaded(Array.from({ length: H }, (_, y) => (left + (lines[y - top] ?? '')).padEnd(W).slice(0, W)), entry, W, H)
+    const top = Math.floor((H - bh) / 2), pad = Math.max(0, Math.floor((W - bw) / 2)), left = ' '.repeat(pad)
+    const chars = Array.from({ length: H }, (_, y) => (left + (lines[y - top] ?? '')).padEnd(W).slice(0, W))
+    const colors = proColors.get(key)?.[at]
+    if (colors === undefined) return shaded(chars, entry, W, H)
+    // its own colours, cell by cell, centred like the characters (no swap for the terminal's text colour)
+    const fg = new Uint32Array(W * H).fill(NONE), bgs = new Uint32Array(W * H).fill(NONE)
+    for (let y = 0; y < bh; y++) {
+      const ty = y + top
+      if (ty < 0 || ty >= H) continue
+      for (let x = 0; x < bw && x + pad < W; x++) {
+        fg[ty * W + x + pad] = colors.fg[y * bw + x] ?? NONE
+        bgs[ty * W + x + pad] = colors.bgs[y * bw + x] ?? NONE
+      }
+    }
+    return { chars, fg, bgs }
   }
   const anim: Anim | undefined = ANIMS[entry.anim ?? entry.id]
+  // a drawing in colour gives its own cells (characters and a colour each), used as they are
+  const cells = (anim as unknown as { cells?: (p: number, W: number, H: number) => { chars: string[]; fg: ArrayLike<number>; bgs?: ArrayLike<number> } } | undefined)?.cells
+  if (typeof cells === 'function') {
+    const c = cells(p, W, H)
+    return { chars: Array.from({ length: H }, (_, y) => (c.chars[y] ?? '').padEnd(W).slice(0, W)), fg: Uint32Array.from({ length: W * H }, (_, i) => c.fg[i] ?? NONE), bgs: Uint32Array.from({ length: W * H }, (_, i) => c.bgs?.[i] ?? NONE) }
+  }
   if (anim === undefined) return shaded(Array.from({ length: H }, () => ' '.repeat(W)), entry, W, H)
   return shaded(anim(p, W, H).split('\n').map(l => l.padEnd(W).slice(0, W)), entry, W, H)
 }

@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
-import type { BoxProps, ElementConstructor, EngineInterface, RasterProps, Register, RenderChildren, TextProps, Timer } from 'claude-code'
+import type { BoxProps, ElementConstructor, EngineInterface, LinkProps, RasterProps, Register, RenderChildren, TextProps, Timer } from 'claude-code'
 
-import { BY_ID, CATALOG, DEFAULTS, FALLBACK, PRO, dissolve, isPlayable, proFrames, proSize, render, setRemote, toCells } from './catalog.ts'
+import { BY_ID, CATALOG, DEFAULTS, FALLBACK, FETCHED, dissolve, dropFrames, isPlayable, proFrames, proSize, render, setRemote, takeFrames, toCells } from './catalog.ts'
 import type { Entry, Frame } from './catalog.ts'
-import type { AgentState, AsciimoodAgent, AsciimoodPrefs, AsciimoodView } from '../types'
+import type { AgentState, AsciimoodAgent, AsciimoodPlaylist, AsciimoodPrefs, AsciimoodView } from '../types'
 
 const PANE = 'asciimood'
 const FPS = 15
@@ -66,7 +66,7 @@ const elapsed = (ms: number): string => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
-type Els = { Box: ElementConstructor<BoxProps>; Text: ElementConstructor<TextProps> }
+type Els = { Box: ElementConstructor<BoxProps>; Text: ElementConstructor<TextProps>; Link: ElementConstructor<LinkProps> }
 
 /**
  * The picture in a rounded frame with `asciimood` set into its top edge, as on
@@ -90,10 +90,63 @@ function statusLine({ Box, Text }: Els, state: AgentState, detail: string, hint:
       <Text color={STATE_COLORS[state]}>● </Text>
       <Text bold>{LABELS[state]}</Text>
       <Text dimColor>{detail === '' ? '' : `  ${detail}`}</Text>
-      <Text dimColor>{`  ·  ${elapsed(Date.now() - turnStartedAt)}  ·  ${current().name}${hint === '' ? '' : `  ·  ${lockedName() === undefined ? hint : `${lockedName()} is Pro: /asciimood`}`}`}</Text>
+      <Text dimColor>{`  ·  ${elapsed(Date.now() - turnStartedAt)}  ·  ${current().name}${hint === '' ? '' : `  ·  ${lockedName() === undefined ? hint : `${lockedName()} ${say('locked')}`}`}`}</Text>
     </Box>
   )
 }
+
+/**
+ * The chests, in one quiet line under the status: how many wait to be opened (a link that opens
+ * asciimood.com already logged in), and the tokens counted toward the next free chest.
+ */
+function chestLine({ Box, Text, Link }: Els) {
+  const t = chests.tokens
+  const bank = Math.min(t.per, t.bank + pendingTokens)
+  const progress = t.today >= t.cap && bank >= t.per
+    ? say('capped', { cap: t.cap })
+    : `${'▰'.repeat(Math.floor((bank / t.per) * 10))}${'▱'.repeat(10 - Math.floor((bank / t.per) * 10))} ${say('tokens', { n: kilo(bank), per: kilo(t.per) })}`
+  if (!chests.linked) {
+    return (
+      <Box key="chests">
+        <Text dimColor>{`🎁 ${say('link')}  ·  ${progress}`}</Text>
+      </Box>
+    )
+  }
+  return (
+    <Box key="chests">
+      {chests.chests > 0 ? <Text color="#f0a24a">{`🎁 ${say(chests.chests === 1 ? 'one' : 'many', { n: chests.chests })} → `}</Text> : <Text dimColor>🎁 </Text>}
+      {chests.chests > 0 ? <Link key="open" href={chests.openUrl ?? `${SITE_URL}/pack/`} label="asciimood.com/pack" /> : <Text dimColor>{say('none')}</Text>}
+      <Text dimColor>{`  ·  ${progress}`}</Text>
+    </Box>
+  )
+}
+const kilo = (n: number): string => (n >= 1000 ? `${Math.floor(n / 1000)}k` : String(n))
+
+/** The few words the plugin says about chests, in English or (a French terminal) in French. */
+const WORDS = {
+  en: {
+    one: 'one chest to open', many: '{n} chests to open', none: 'no chest to open',
+    tokens: '{n}/{per} tokens to the next chest', capped: '{cap}/{cap} token chests today',
+    link: 'Win animations from chests: /asciimood link', locked: 'is in chests: /asciimood chests',
+  },
+  fr: {
+    one: 'un coffre à ouvrir', many: '{n} coffres à ouvrir', none: 'aucun coffre à ouvrir',
+    tokens: '{n}/{per} tokens avant le prochain coffre', capped: "{cap}/{cap} coffres de tokens aujourd'hui",
+    link: 'Gagnez des animations dans des coffres : /asciimood link', locked: 'est dans les coffres : /asciimood chests',
+  },
+}
+let lang: 'en' | 'fr' = 'en'
+const say = (k: keyof typeof WORDS.en, v: Record<string, string | number> = {}): string =>
+  WORDS[lang][k].replace(/\{(\w+)\}/g, (_, x: string) => String(v[x] ?? ''))
+
+/** What asciimood.com said of this device's account: chests waiting, tokens, the login link. */
+type Chests = { linked: boolean; chests: number; openUrl?: string; tokens: { bank: number; per: number; today: number; cap: number } }
+const NO_CHESTS: Chests = { linked: false, chests: 0, tokens: { bank: 0, per: 100_000, today: 0, cap: 3 } }
+let chests: Chests = NO_CHESTS
+/** Tokens counted in this session and not yet reported (kept in the store till they are). */
+let pendingTokens = 0
+const TOKEN_REPORT_MS = 60_000
+const MAX_PENDING = 2_000_000
 
 /** One place the animation is drawn: the working line, or the stage. */
 type Site = { requestId: string; W: number; H: number; isMounted: boolean; shown?: Frame; shownId: string; fade?: { from: Frame; at: number } }
@@ -104,6 +157,8 @@ type Site = { requestId: string; W: number; H: number; isMounted: boolean; shown
 let now: AsciimoodAgent = { state: 'idle', detail: '' }
 let chosen: AsciimoodPrefs = INITIAL_PREFS
 let device = ''
+/** A secret this install made for itself: proves to asciimood.com that it is this device. */
+let deviceKey = ''
 let shuffled: string | undefined
 let playhead = 0
 let lastTick = Date.now()
@@ -130,7 +185,8 @@ const wantedId = (state: AgentState = now.state): string => {
   if (touring !== undefined) return touring
   if (chosen.mode === 'one') return chosen.one
   if (chosen.mode === 'shuffle' && shuffled !== undefined) return shuffled
-  return chosen.perState[state] ?? DEFAULTS[state]
+  const pick = chosen.perState[state] ?? DEFAULTS[state]
+  return pick.startsWith('pl:') ? fromPlaylist(pick.slice(3), state) : pick
 }
 const playable = (id: string): Entry | undefined => {
   const entry = BY_ID.get(id)
@@ -140,7 +196,7 @@ const playable = (id: string): Entry | undefined => {
 const fallback = (state: AgentState = now.state): Entry => BY_ID.get(FALLBACK[state]) ?? wrapAt(CATALOG, 0)
 /** What plays: the choice if this device may play it, else the state's free animation. */
 const currentId = (): string => (playable(wantedId()) ?? playable(DEFAULTS[now.state]) ?? fallback()).id
-/** The name of a Pro animation the setup asks for on a device without Pro. */
+/** The name of an animation the setup asks for that this device has not won. */
 const lockedName = (): string | undefined => {
   const entry = BY_ID.get(wantedId())
   return entry !== undefined && !isPlayable(entry) ? entry.name : undefined
@@ -150,7 +206,7 @@ const wrapAt = <T,>(list: readonly T[], i: number): T => list[((i % list.length)
 const current = (): Entry => BY_ID.get(currentId()) ?? fallback()
 
 // Frames asked of asciimood.com, by `<id>@<size>`: when, and how many times without success.
-// A failed ask is tried again soon, then less and less often; a refusal (no license) waits the longest.
+// A failed ask is tried again soon, then less and less often; a refusal (a card not won) waits the longest.
 const asked = new Map<string, { at: number; tries: number; isPending: boolean }>()
 const RETRY_MS = [2_000, 5_000, 15_000, 60_000]
 const PRO_KEEP = 32
@@ -163,7 +219,8 @@ function hasFrames($: EngineInterface, entry: Entry, size: string): boolean {
   if (was !== undefined && (was.isPending || Date.now() - was.at < (RETRY_MS[Math.min(was.tries, RETRY_MS.length) - 1] ?? 0))) return false
   const ask = { at: Date.now(), tries: (was?.tries ?? 0) + 1, isPending: true }
   asked.set(key, ask)
-  void $.http.fetch(`${SITE_URL}/api/pro/frames/${entry.id}/${size}?d=${device}`).then(got => {
+  // c=1: a coloured loop where the animation has one (older plugins don't ask, and get plain text)
+  void $.http.fetch(`${SITE_URL}/api/pro/frames/${entry.id}/${size}?d=${device}&c=1`).then(got => {
     ask.isPending = false
     ask.at = Date.now()
     if (!got.ok) {
@@ -172,8 +229,8 @@ function hasFrames($: EngineInterface, entry: Entry, size: string): boolean {
     }
     asked.delete(key)
     const oldest = proFrames.keys().next()
-    if (proFrames.size >= PRO_KEEP && oldest.done !== true) proFrames.delete(oldest.value)
-    proFrames.set(key, got.text.split('\f').map(frame => frame.split('\n')))
+    if (proFrames.size >= PRO_KEEP && oldest.done !== true) dropFrames(oldest.value)
+    takeFrames(key, got.text)
   }).catch(() => {
     ask.isPending = false
     ask.at = Date.now()
@@ -263,9 +320,46 @@ async function tick($: EngineInterface) {
   }
 }
 
+/**
+ * Playlists: where each state is in the playlist it plays (`task` rotation moves on each time Claude enters the
+ * state; a timed one follows the clock, so it is the same in every window).
+ */
+const rotation = new Map<string, { list: string; at: number }>()
+const slotHash = (n: number): number => {
+  let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b)
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+  return (h ^ (h >>> 16)) >>> 0
+}
+/** What a playlist plays now in `state`: one of its items this device may play, else the state's default. */
+export function fromPlaylist(id: string, state: AgentState, list: AsciimoodPlaylist | undefined = chosen.playlists?.[id], at = Date.now()): string {
+  const items = (list?.items ?? []).filter(item => playable(item) !== undefined)
+  if (list === undefined || items.length === 0) return DEFAULTS[state]
+  if (list.every !== 'task') {
+    const slot = Math.floor(at / (Math.max(1, list.every) * 60_000))
+    return items[(list.order === 'random' ? slotHash(slot + id.length * 7919) : slot) % items.length] as string
+  }
+  const r = rotation.get(state)
+  return items[(r?.list === id ? r.at : 0) % items.length] as string
+}
+/** Claude enters `state`: a playlist that turns at each task moves on. */
+function turnPlaylist(state: AgentState) {
+  const pick = chosen.perState[state]
+  if (pick === undefined || !pick.startsWith('pl:')) return
+  const id = pick.slice(3), list = chosen.playlists?.[id]
+  if (list === undefined || list.every !== 'task') return
+  const n = list.items.filter(item => playable(item) !== undefined).length
+  const r = rotation.get(state)
+  if (r === undefined || r.list !== id) { rotation.set(state, { list: id, at: list.order === 'random' ? Math.floor(Math.random() * Math.max(1, n)) : 0 }); return }
+  if (n < 2) return
+  let next = r.at + 1
+  if (list.order === 'random') do next = Math.floor(Math.random() * n); while (next === r.at % n)
+  rotation.set(state, { list: id, at: next })
+}
+
 async function setAgent($: EngineInterface, state: AgentState, detail = '') {
+  if (state !== now.state) turnPlaylist(state)
   if (state !== now.state && chosen.mode === 'shuffle') {
-    const others = [...CATALOG, ...PRO].filter(entry => isPlayable(entry) && entry.id !== currentId())
+    const others = [...CATALOG, ...FETCHED].filter(entry => isPlayable(entry) && entry.id !== currentId())
     shuffled = wrapAt(others, Math.floor(Math.random() * others.length)).id
   }
   now = { state, detail }
@@ -306,52 +400,117 @@ export function cleanSetup(raw: unknown): AsciimoodPrefs | undefined {
   const mode = r.mode === 'one' || r.mode === 'shuffle' ? r.mode : 'auto'
   const perState: Record<string, string> = {}
   const per = (typeof r.perState === 'object' && r.perState !== null ? r.perState : {}) as Record<string, unknown>
+  // playlists: their items are kept as named (a card may arrive after the setup); what plays is checked then
+  const playlists: Record<string, AsciimoodPlaylist> = {}
+  const lists = (typeof r.playlists === 'object' && r.playlists !== null ? r.playlists : {}) as Record<string, unknown>
+  for (const [id, raw] of Object.entries(lists).slice(0, 50)) {
+    if (!/^[0-9a-f]{1,32}$/.test(id) || typeof raw !== 'object' || raw === null) continue
+    const l = raw as Record<string, unknown>
+    const items = Array.isArray(l.items) ? l.items.filter((x): x is string => typeof x === 'string' && /^[a-z0-9-]{1,60}$/.test(x)).slice(0, 100) : []
+    const every = typeof l.every === 'number' && Number.isFinite(l.every) && l.every >= 1 ? Math.min(240, l.every) : 'task' as const
+    playlists[id] = { name: typeof l.name === 'string' ? l.name.slice(0, 40) : '', items, every, order: l.order === 'random' ? 'random' : 'seq' }
+  }
   for (const state of STATES) {
     const id = per[state]
-    if (typeof id === 'string' && BY_ID.has(id)) perState[state] = id
+    if (typeof id === 'string' && (BY_ID.has(id) || (id.startsWith('pl:') && playlists[id.slice(3)] !== undefined))) perState[state] = id
   }
   const one = typeof r.one === 'string' && BY_ID.has(r.one) ? r.one : INITIAL_PREFS.one
-  return { mode, one, perState, isHidingTools: r.isHidingTools !== false }
+  return { mode, one, perState, isHidingTools: r.isHidingTools !== false, ...(Object.keys(playlists).length > 0 ? { playlists } : {}) }
 }
 
-/** This install's anonymous id, made once: the website keeps the setup under it. */
+/** This install's anonymous id, made once: the website keeps the setup under it. And its secret. */
 async function ensureDevice($: EngineInterface): Promise<string> {
-  if (device !== '') return device
+  if (device !== '' && deviceKey !== '') return device
   const saved = (await $.store.get('device')) as unknown
   device = typeof saved === 'string' && /^[0-9a-f-]{36}$/.test(saved) ? saved : crypto.randomUUID()
   if (device !== saved) await $.store.set('device', device)
+  const key = (await $.store.get('key')) as unknown
+  deviceKey = typeof key === 'string' && /^[0-9a-f]{64}$/.test(key) ? key : [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
+  if (deviceKey !== key) await $.store.set('key', deviceKey)
   return device
 }
+const deviceHeaders = (): Record<string, string> => ({ 'x-asciimood-device': device, 'x-asciimood-key': deviceKey })
 
 const setupUrl = (): string => `${SITE_URL}/setup/#d=${device}`
 
-/** The Pro catalogue asciimood.com sends a licensed device (none once the license is gone), kept for next time. */
-/** The free and Pro catalogues asciimood.com sent, kept for the next session (and offline). */
-async function takeRemote($: EngineInterface, free: unknown, pro: unknown) {
-  const was = JSON.stringify([(await $.store.get('free')) ?? null, (await $.store.get('pro')) ?? null])
-  if (JSON.stringify([free ?? null, pro ?? null]) === was) return
-  setRemote(free, pro)
+/** The free catalogue and this account's cards asciimood.com sent, kept for the next session (and offline). */
+async function takeRemote($: EngineInterface, free: unknown, cards: unknown) {
+  const was = JSON.stringify([(await $.store.get('free')) ?? null, (await $.store.get('cards')) ?? null])
+  if (JSON.stringify([free ?? null, cards ?? null]) === was) return
+  setRemote(free, cards)
   await $.store.set('free', free ?? null)
-  await $.store.set('pro', pro ?? null)
+  await $.store.set('cards', cards ?? null)
   prefetch($)
-  $.ui.invalidate('ui.render') // what may play has changed (Pro on or off): redraw the line
+  $.ui.invalidate('ui.render') // what may play has changed (a card won, or taken back): redraw the line
 }
 
-/** Turns Pro on for this device with the key from the purchase email; says how it went. */
-async function activate($: EngineInterface, key: string): Promise<string> {
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+/** What asciimood.com says of this device's account, made safe. */
+function cleanChests(raw: unknown): Chests | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const r = raw as Record<string, unknown>
+  const t = (typeof r.tokens === 'object' && r.tokens !== null ? r.tokens : {}) as Record<string, unknown>
+  const tokens = {
+    bank: isNumber(t.bank) ? Math.max(0, t.bank) : 0,
+    per: isNumber(t.per) && t.per > 0 ? t.per : NO_CHESTS.tokens.per,
+    today: isNumber(t.today) ? t.today : 0,
+    cap: isNumber(t.cap) ? t.cap : NO_CHESTS.tokens.cap,
+  }
+  const openUrl = typeof r.openUrl === 'string' && r.openUrl.startsWith(`${SITE_URL}/`) ? r.openUrl : undefined
+  return { linked: r.linked === true, chests: isNumber(r.chests) ? Math.max(0, Math.floor(r.chests)) : 0, tokens, ...(openUrl === undefined ? {} : { openUrl }) }
+}
+async function setChests($: EngineInterface, next: Chests) {
+  if (JSON.stringify(next) === JSON.stringify(chests)) return
+  chests = next
+  await $.store.set('chests', chests)
+  $.ui.invalidate('ui.render')
+}
+
+/**
+ * This device's cards and chests (asciimood.com/api/device/state): resolves the cards to play
+ * ({ owned, catalog }), or undefined when asciimood.com could not be asked (offline: keep the last).
+ */
+async function pullCards($: EngineInterface): Promise<unknown> {
+  try {
+    const got = await $.http.fetch(`${SITE_URL}/api/device/state`, { headers: deviceHeaders() })
+    if (!got.ok) return undefined
+    const body = JSON.parse(got.text) as { linked?: boolean; owned?: unknown; catalog?: unknown }
+    const next = cleanChests(body)
+    if (next !== undefined) await setChests($, next)
+    return body.linked === true ? { owned: body.owned ?? [], catalog: body.catalog ?? [] } : { owned: [], catalog: [] }
+  } catch {
+    return undefined
+  }
+}
+
+/** Sends asciimood.com the tokens counted since the last report; they become free chests there. */
+async function reportTokens($: EngineInterface) {
+  if (pendingTokens <= 0) return
+  await ensureDevice($)
+  const delta = Math.min(pendingTokens, MAX_PENDING)
+  try {
+    const got = await $.http.fetch(`${SITE_URL}/api/device/tokens`, { method: 'POST', headers: { 'content-type': 'application/json', ...deviceHeaders() }, body: JSON.stringify({ delta }) })
+    if (!got.ok) return
+    const body = JSON.parse(got.text) as { linked?: boolean; bank?: number; today?: number; per?: number; cap?: number; chests?: number }
+    pendingTokens = Math.max(0, pendingTokens - delta)
+    await $.store.set('tokensPending', pendingTokens)
+    const tokens = { bank: body.bank ?? chests.tokens.bank, per: body.per ?? chests.tokens.per, today: body.today ?? chests.tokens.today, cap: body.cap ?? chests.tokens.cap }
+    await setChests($, { ...chests, linked: body.linked === true, tokens, chests: body.chests ?? chests.chests })
+  } catch {
+    // offline: the tokens wait in the store for the next report
+  }
+}
+
+/** Starts linking this Claude Code to an account: the page that confirms it, and its code. */
+async function link($: EngineInterface): Promise<string> {
   await ensureDevice($)
   try {
-    const got = await $.http.fetch(`${SITE_URL}/api/pro/activate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device, key }) })
-    const body = JSON.parse(got.text) as { pro?: boolean; reason?: string }
-    if (got.ok && body.pro === true) {
-      await pull($)
-      return `Asciimood Pro is on. Pick your Pro animations: /asciimood\n${setupUrl()}`
-    }
-    return {
-      limit: 'Asciimood: this key is already on 3 computers.',
-      unknown: 'Asciimood: this key is not known. Check it was copied whole.',
-      format: 'Asciimood: that does not look like a license key.',
-    }[body.reason ?? ''] ?? 'Asciimood: could not reach the license server. Try again in a minute.'
+    const got = await $.http.fetch(`${SITE_URL}/api/link/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device, key: deviceKey }) })
+    const body = JSON.parse(got.text) as { code?: string; url?: string }
+    if (!got.ok || typeof body.url !== 'string' || !body.url.startsWith(`${SITE_URL}/`)) return 'Asciimood: could not start the link. Try again in a minute.'
+    const isOpen = await openInBrowser($, body.url)
+    pollFast($)
+    return `Asciimood: ${isOpen ? 'in the page that just opened' : 'open this page'}, log in and confirm the code ${body.code ?? ''}. Your cards then play here.\n${body.url}`
   } catch {
     return 'Asciimood: could not reach asciimood.com. Try again in a minute.'
   }
@@ -363,8 +522,9 @@ async function pull($: EngineInterface): Promise<boolean> {
   let next: AsciimoodPrefs | undefined
   try {
     const got = await $.http.fetch(`${SITE_URL}/api/setup/${device}`)
-    const body = JSON.parse(got.text) as { setup?: unknown; free?: { catalog?: unknown }; pro?: { catalog?: unknown } }
-    await takeRemote($, body.free?.catalog, body.pro?.catalog)
+    const body = JSON.parse(got.text) as { setup?: unknown; free?: { catalog?: unknown } }
+    const cards = await pullCards($)
+    await takeRemote($, body.free?.catalog, cards === undefined ? await $.store.get('cards') : cards)
     if (!got.ok) return false
     next = cleanSetup(body.setup)
   } catch {
@@ -444,7 +604,11 @@ async function stage($: EngineInterface, els: Els & { Raster: ElementConstructor
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    setRemote(await $.store.get('free'), await $.store.get('pro')) // before the setup, which may play them
+    setRemote(await $.store.get('free'), await $.store.get('cards')) // before the setup, which may play them
+    chests = cleanChests(await $.store.get('chests')) ?? NO_CHESTS
+    const pending = (await $.store.get('tokensPending')) as unknown
+    pendingTokens = typeof pending === 'number' && Number.isFinite(pending) ? Math.min(MAX_PENDING, Math.max(0, pending)) : 0
+    lang = /^fr/i.test(((await $.env.get('LANG')) ?? '') as string) ? 'fr' : 'en'
     const saved = (await $.store.get('prefs')) as unknown
     chosen = cleanSetup(saved) ?? (await read($, prefs))
     await update($, prefs, () => chosen)
@@ -455,9 +619,10 @@ export const register: Register = on => {
     prefetch($)
     await $.command.register({
       name: 'asciimood',
-      description: 'Choose your Asciimood animations on asciimood.com (or: your Pro key to turn Pro on; demo, tour, stop to film)',
-      argumentHint: '[pro key|demo|tour [seconds] [clean]|stop]',
+      description: 'Choose your Asciimood animations on asciimood.com (or: link to join your account, chests to open yours; demo, tour, stop to film)',
+      argumentHint: '[link|chests|demo|tour [seconds] [clean]|stop]',
     })
+    $.clock.every(TOKEN_REPORT_MS, () => void reportTokens($))
     $.clock.every(Math.round(1000 / FPS), () => void tick($))
     $.clock.every(SLOW_POLL_MS, () => void pull($))
     void pull($)
@@ -466,10 +631,19 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'asciimood' }, async ($, e) => {
-    // `/asciimood <key>` (or `/asciimood activate <key>`): the Pro key from the purchase, as typed
-    const key = /\bASCIIMOOD[-_][0-9A-Za-z-]{8,}/i.exec(e.args)?.[0] ?? (/^\s*activate\s+(\S{8,})/i.exec(e.args)?.[1])
-    if (key !== undefined) return { text: await activate($, key) }
+    // an old Pro key, as the Pro email said to type it: Pro is no longer sold
+    if (/\bASCIIMOOD[-_][0-9A-Za-z-]{8,}/i.test(e.args) || /^\s*activate\s+\S{8,}/i.test(e.args)) {
+      return { text: 'Asciimood Pro is no longer sold: every animation beyond the free seven is won from chests now. /asciimood link joins your account, /asciimood chests opens them.' }
+    }
     const [verb = '', ...rest] = e.args.trim().toLowerCase().split(/\s+/)
+    if (verb === 'link') return { text: await link($) }
+    if (verb === 'chests' || verb === 'coffres') {
+      await ensureDevice($)
+      await pull($)
+      const url = chests.openUrl ?? `${SITE_URL}/pack/`
+      const isOpen = await openInBrowser($, url)
+      return { text: `${isOpen ? 'Asciimood: your chests are in the page that just opened.' : 'Asciimood: open your chests here:'}\n${chests.linked ? url : `${SITE_URL}/pack/  (then /asciimood link to play your cards here)`}` }
+    }
     if (verb === 'stop') {
       stopReel()
       await setAgent($, 'idle')
@@ -482,7 +656,7 @@ export const register: Register = on => {
       else {
         const seconds = Number(rest.find(word => /^\d+(\.\d+)?$/.test(word)) ?? 4)
         isClean = rest.includes('clean')
-        playTour($, [...CATALOG, ...PRO].filter(isPlayable), Math.max(1, seconds) * 1000)
+        playTour($, [...CATALOG, ...FETCHED].filter(isPlayable), Math.max(1, seconds) * 1000)
       }
       if (e.presentation?.isFullscreen !== true) {
         await update($, view, () => ({ isOpen: true }))
@@ -528,6 +702,14 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e)) // never stand in the way of a tool call
 
   on('turn.complete', async ($, e, next) => {
+    // Tokens toward free chests: what each turn's requests cost (input, output and cache writes; not
+    // the cache reads, which would count the same context again and again). Reported once a minute.
+    const u = (e as { usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number } }).usage
+    const used = (u?.input_tokens ?? 0) + (u?.output_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0)
+    if (Number.isFinite(used) && used > 0) {
+      pendingTokens = Math.min(MAX_PENDING, pendingTokens + used)
+      await $.store.set('tokensPending', pendingTokens)
+    }
     if ((e as { agentId?: string }).agentId === undefined) {
       if (e.reason === 'error') await setAgent($, 'error', 'the turn failed')
       else if (e.isAborted) await setAgent($, 'idle')
@@ -548,13 +730,14 @@ export const register: Register = on => {
     const columns = e.viewport?.columns ?? 80
     const rows = e.viewport?.rows ?? 24
     const W = Math.max(20, Math.min(512, columns - 4))
-    const H = Math.max(8, Math.min(254, rows - 10))
+    const H = Math.max(8, Math.min(254, rows - 11))
     const site = siteFor(e.requestId, W, H)
 
     return (
       <Box flexDirection="column">
         {framed(els, <Raster key="art" columns={W} rows={H} cells={toCells(site.shown ?? frameFor($, site), W, H)} />, W, state)}
         {statusLine(els, state, detail, '/asciimood to change')}
+        {chestLine(els)}
       </Box>
     )
   })

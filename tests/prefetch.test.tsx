@@ -36,7 +36,7 @@ test('the free animation of every state is fetched ahead, before its state comes
   await $.session.start({ cwd: '/tmp' }) // the session starts; no turn, no tool call yet
   await clock.advance(1_200)
   for (const id of ['scanner', 'robot', 'robot-error', 'robot-waiting', 'loading-success']) {
-    expect(asked).toContain(`https://asciimood.com/api/pro/frames/${id}/96x28?d=${DEVICE}`)
+    expect(asked).toContain(`https://asciimood.com/api/pro/frames/${id}/96x28?d=${DEVICE}&c=1`)
   }
   // each is asked once: the frames are kept
   await clock.advance(5_000)

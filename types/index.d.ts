@@ -12,10 +12,19 @@ export type AsciimoodAgent = { state: AgentState; detail: string }
 export type AsciimoodPrefs = {
   mode: 'auto' | 'one' | 'shuffle'
   one: string
+  /** An animation id, or "pl:<playlist id>" to rotate through a playlist. */
   perState: Record<string, string>
   /** Fold each tool call into one quiet line while Asciimood plays. */
   isHidingTools: boolean
+  /** The account's playlists (asciimood.com/pack/), by id. */
+  playlists?: Record<string, AsciimoodPlaylist>
 }
+
+/**
+ * Animations played in turn in a state: the next one each time Claude enters it (`every: 'task'`) or every
+ * N minutes, in order or at random.
+ */
+export type AsciimoodPlaylist = { name: string; items: string[]; every: 'task' | number; order: 'seq' | 'random' }
 
 /** Whether the stage (the animation alone, for filming) shows above the prompt. */
 export type AsciimoodView = { isOpen?: boolean }

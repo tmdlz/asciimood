@@ -46,7 +46,7 @@ test('while a turn runs, the animation fills the window above the prompt', async
   const ui = await $.ui.mount(SPINNER)
   const art = await ui.find({ type: 'Raster', key: 'art' })
   expect(art?.props?.columns).toBe(96)
-  expect(art?.props?.rows).toBe(30)
+  expect(art?.props?.rows).toBe(29) // one line under the status for the chests
   expect(await ui.find({ type: 'Text', text: /\/asciimood to change/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' asciimood ' })).toBeDefined()
 })
@@ -72,8 +72,8 @@ test('/asciimood opens this device\'s page on asciimood.com and picks up what is
   await clock.advance(3_500)
   expect(asked).toContain('https://asciimood.com/api/setup/0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
   const ui = await $.ui.mount(SPINNER)
-  // Fire is Pro and this device has no license: the free animation plays and the line says why
-  expect(await ui.find({ type: 'Text', text: /Bolt.*Fire is Pro: \/asciimood/ })).toBeDefined()
+  // Fire is won from chests and this device has no card: the free animation plays and the line says why
+  expect(await ui.find({ type: 'Text', text: /Bolt.*Fire is in chests: \/asciimood chests/ })).toBeDefined()
 })
 
 test('a setup from the website is checked: unknown animations keep their defaults', async ($, on) => {
@@ -143,56 +143,148 @@ test('a clean tour shows the animation alone, filling the stage', async ($, on) 
   expect(await ui.find({ type: 'Text', text: ' asciimood ' })).toBeUndefined()
 })
 
-test('a Pro animation plays from frames asciimood.com sends a licensed device, and stops with the license', async ($, on) => {
-  mock.store(on, { device: '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43' })
+/** asciimood.com for a linked device: the setup, the cards ({ owned, catalog }), the frames, token reports. */
+const linkedHost = (on: On, setup: unknown, cards: () => { owned: string[]; catalog: unknown[]; chests?: number }) => {
+  mock.store(on, { device: '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43', key: 'ab'.repeat(32) })
   const clock = mock.clock(on)
   mock.env(on, {})
   on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
-  const DRAGON = { id: 'dragon', name: 'Dragon', note: 'a little dragon', dur: 6, hues: [6, 38] }
-  let isLicensed = true
-  const asked: string[] = []
+  on('ui.toast', async () => ({ value: undefined }))
+  const asked: { url: string; headers?: Record<string, string>; body?: string }[] = []
+  let bank = 42_000
   on('http.fetch', async (_, e) => {
-    asked.push(e.url)
+    asked.push({ url: e.url, headers: e.init?.headers as Record<string, string>, body: e.init?.body as string })
     if (e.url.includes('/api/pro/frames/')) {
       const frame = Array.from({ length: 28 }, () => 'D'.repeat(96)).join('\n')
       return { value: { status: 200, ok: true, headers: {}, text: [frame, frame].join('\f') } }
     }
-    const body = { setup: { mode: 'one', one: 'dragon', perState: {}, isHidingTools: true }, ...(isLicensed ? { pro: { catalog: [DRAGON] } } : {}) }
-    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
+    if (e.url.endsWith('/api/device/state')) {
+      const c = cards()
+      const body = { linked: true, chests: c.chests ?? 0, owned: c.owned, catalog: c.catalog, tokens: { bank, per: 100_000, today: 0, cap: 3 }, openUrl: 'https://asciimood.com/pack/?t=signed' }
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
+    }
+    if (e.url.endsWith('/api/device/tokens')) {
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, linked: true, bank: (bank += Number(JSON.parse(String(e.init?.body)).delta)), today: 0, per: 100_000, cap: 3, chests: 1 }) } }
+    }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ setup }) } }
   })
+  return { clock, asked }
+}
+
+test('a card won from a chest plays from the frames asciimood.com sends, and stops if it is taken back', async ($, on) => {
+  const DRAGON = { id: 'dragon', name: 'Dragon', note: 'a little dragon', dur: 6, hues: [6, 38] }
+  let isOwned = true
+  const { clock, asked } = linkedHost(on, { mode: 'one', one: 'dragon', perState: {}, isHidingTools: true }, () => (isOwned ? { owned: ['dragon'], catalog: [DRAGON] } : { owned: [], catalog: [] }))
   await $.command.run({ command: 'asciimood', args: '' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Dragon/ })).toBeDefined()
   await clock.advance(200)
   // a 100x40 window plays the 96x28 render, fetched for this device
-  expect(asked).toContain('https://asciimood.com/api/pro/frames/dragon/96x28?d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+  expect(asked.map(a => a.url)).toContain('https://asciimood.com/api/pro/frames/dragon/96x28?d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43&c=1')
+  // the cards are asked with this device's own secret
+  expect(asked.find(a => a.url.endsWith('/api/device/state'))?.headers?.['x-asciimood-key']).toBe('ab'.repeat(32))
 
-  isLicensed = false
+  isOwned = false
   await clock.advance(3_500)
-  // the license is gone: Dragon leaves the catalogue, the free animation of the state plays (here the built-in one)
+  // the card is gone (a refund): Dragon leaves the catalogue, the free animation of the state plays
   expect(await ui.find({ type: 'Text', text: /Bolt/ })).toBeDefined()
 })
 
-test('/asciimood with the Pro key from the email turns Pro on for this device', async ($, on) => {
+test('a card for a drawing built into the plugin unlocks that one alone, not the whole library', async ($, on) => {
+  let owned: string[] = []
+  const { clock } = linkedHost(on, { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, () => ({ owned, catalog: [] }))
+  await $.command.run({ command: 'asciimood', args: '' })
+  await clock.advance(3_500)
+  const ui = await $.ui.mount(SPINNER)
+  expect(await ui.find({ type: 'Text', text: /Lava lamp is in chests/ })).toBeDefined()
+  owned = ['fire'] // another card: Lava lamp stays locked
+  await clock.advance(3_500)
+  expect(await ui.find({ type: 'Text', text: /Lava lamp is in chests/ })).toBeDefined()
+  owned = ['fire', 'lava']
+  await clock.advance(3_500)
+  expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /is in chests/ })).toBeUndefined()
+})
+
+test('offline, the cards last known keep playing', async ($, on) => {
+  mock.store(on, {
+    device: '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43', key: 'ab'.repeat(32),
+    prefs: { mode: 'one', one: 'lava', perState: {}, isHidingTools: true },
+    cards: { owned: ['lava'], catalog: [] },
+  })
+  mock.clock(on)
+  mock.env(on, {})
+  on('http.fetch', async () => { throw new Error('offline') })
+  on('command.register', async () => ({ value: undefined }))
+  on('session.start', async (_, e) => ({ value: e, cwd: '/tmp' }))
+  on('ui.blit', async () => ({ value: {} }))
+  await $.session.start({ cwd: '/tmp' })
+  const ui = await $.ui.mount(SPINNER)
+  expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeDefined()
+})
+
+test('the line under the animation: chests waiting (a link that opens the site logged in) and the tokens toward the next one', async ($, on) => {
+  const { clock } = linkedHost(on, { mode: 'auto', perState: {}, isHidingTools: true }, () => ({ owned: [], catalog: [], chests: 3 }))
+  await $.command.run({ command: 'asciimood', args: '' })
+  await clock.advance(3_500)
+  const ui = await $.ui.mount(SPINNER)
+  expect(await ui.find({ type: 'Text', text: /3 chests to open/ })).toBeDefined()
+  const link = await ui.find({ type: 'Link' })
+  expect(link?.props?.href).toBe('https://asciimood.com/pack/?t=signed')
+  expect(await ui.find({ type: 'Text', text: /▰▰▰▰▱▱▱▱▱▱ 42k\/100k tokens to the next chest/ })).toBeDefined()
+})
+
+test('tokens used are counted from each turn and reported once a minute', async ($, on) => {
+  const { clock, asked } = linkedHost(on, { mode: 'auto', perState: {}, isHidingTools: true }, () => ({ owned: [], catalog: [] }))
+  on('turn.complete', async () => ({ text: '' })) // the engine beneath
+  on('command.register', async () => ({ value: undefined }))
+  on('session.start', async (_, e) => ({ value: e, cwd: '/tmp' }))
+  on('ui.blit', async () => ({ value: {} }))
+  await $.session.start({ cwd: '/tmp' }) // starts the minute clock of the reports
+  await $.command.run({ command: 'asciimood', args: '' })
+  await clock.advance(3_500)
+  const usage = { input_tokens: 1_000, output_tokens: 3_000, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 4_000, model: 'claude' }
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage } as never)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't2', agentId: 'sub1', reason: 'answer', usage } as never)
+  await clock.advance(61_000)
+  const sent = asked.filter(a => a.url.endsWith('/api/device/tokens'))
+  expect(sent.length).toBe(1)
+  expect(JSON.parse(sent[0]!.body!)).toEqual({ delta: 16_000 }) // 2 x (1k + 3k + 4k): cache reads don't count
+  expect(sent[0]!.headers?.['x-asciimood-device']).toBe('0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+  await clock.advance(61_000)
+  expect(asked.filter(a => a.url.endsWith('/api/device/tokens')).length).toBe(1) // nothing new: nothing sent
+  const ui = await $.ui.mount(SPINNER)
+  expect(await ui.find({ type: 'Text', text: /58k\/100k tokens/ })).toBeDefined()
+})
+
+test('/asciimood link opens the page that links this Claude Code to an account', async ($, on) => {
   mock.store(on, { device: '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43' })
   mock.clock(on)
   mock.env(on, {})
-  on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  const opened: string[][] = []
+  on('process.run', async (_, e) => { opened.push([...e.argv]); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
   const sent: { url: string; body?: string }[] = []
   on('http.fetch', async (_, e) => {
-    sent.push({ url: e.url, body: e.init?.body })
-    if (e.url.endsWith('/api/pro/activate')) {
-      const ok = String(e.init?.body).includes('ASCIIMOOD-GOOD')
-      return { value: { status: ok ? 200 : 400, ok, headers: {}, text: JSON.stringify(ok ? { ok: true, pro: true } : { error: 'not activated', reason: 'unknown' }) } }
-    }
+    sent.push({ url: e.url, body: e.init?.body as string })
+    if (e.url.endsWith('/api/link/start')) return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, code: 'ABCD-EFGH', url: 'https://asciimood.com/lier/?code=ABCD-EFGH' }) } }
     return { value: { status: 404, ok: false, headers: {}, text: '{}' } }
   })
-  const on1 = await $.command.run({ command: 'asciimood', args: 'ASCIIMOOD-GOOD-1234-ABCD' })
-  expect(on1.text).toContain('Pro is on')
-  expect(sent.find(s => s.url.endsWith('/api/pro/activate'))?.body).toBe(JSON.stringify({ device: '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43', key: 'ASCIIMOOD-GOOD-1234-ABCD' }))
-  const bad = await $.command.run({ command: 'asciimood', args: 'activate ASCIIMOOD-NOPE-0000-0000' })
-  expect(bad.text).toContain('not known')
+  const said = await $.command.run({ command: 'asciimood', args: 'link' })
+  expect(said.text).toContain('ABCD-EFGH')
+  expect(opened[0]).toEqual(['open', 'https://asciimood.com/lier/?code=ABCD-EFGH'])
+  const body = JSON.parse(sent.find(s => s.url.endsWith('/api/link/start'))!.body!)
+  expect(body.device).toBe('0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+  expect(body.key).toMatch(/^[0-9a-f]{64}$/) // made once and kept: the same secret proves the device afterwards
+  const unlinked = await $.ui.mount(SPINNER)
+  expect(await unlinked.find({ type: 'Text', text: /Win animations from chests: \/asciimood link/ })).toBeDefined()
+})
+
+test('an old Pro key is answered kindly: Pro is no longer sold, chests are', async ($, on) => {
+  host(on)
+  const said = await $.command.run({ command: 'asciimood', args: 'ASCIIMOOD-GOOD-1234-ABCD' })
+  expect(said.text).toContain('no longer sold')
+  expect(said.text).toContain('/asciimood link')
 })
 
 test('animations sit on the terminal\'s own ground; a white ink takes the terminal\'s text colour', async () => {
@@ -225,7 +317,7 @@ test('a free animation added on asciimood.com since this release plays on any de
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Golden whistle/ })).toBeDefined()
   await clock.advance(200)
-  expect(asked).toContain('https://asciimood.com/api/pro/frames/golden-whistle/96x28?d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+  expect(asked).toContain('https://asciimood.com/api/pro/frames/golden-whistle/96x28?d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43&c=1')
 })
 
 const DEVICE = '0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43'
@@ -238,28 +330,23 @@ const FREE7 = [
 ]
 const loop = (ch: string) => [0, 1].map(() => Array.from({ length: 28 }, () => ch.repeat(96)).join('\n')).join('\f')
 
-test('only seven animations are free: a built-in one outside them needs Pro, and plays with it', async ($, on) => {
+test('only seven animations are free: a built-in one outside them needs its card', async ($, on) => {
   mock.store(on, { device: DEVICE })
   const clock = mock.clock(on)
   mock.env(on, {})
   on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
   on('ui.toast', async () => ({ value: undefined }))
-  let isLicensed = false
   on('http.fetch', async (_, e) => {
     if (e.url.includes('/api/pro/frames/')) return { value: { status: 200, ok: true, headers: {}, text: loop('S') } }
-    const body = { setup: { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, free: { catalog: FREE7 }, ...(isLicensed ? { pro: { catalog: [] } } : {}) }
+    if (e.url.endsWith('/api/device/state')) return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ linked: false, tokens: { bank: 0, per: 100000, today: 0, cap: 3 } }) } }
+    const body = { setup: { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, free: { catalog: FREE7 } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
   })
   await $.command.run({ command: 'asciimood', args: '' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
-  expect(await ui.find({ type: 'Text', text: /Lava lamp is Pro: \/asciimood/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Lava lamp is in chests: \/asciimood chests/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeUndefined()
-
-  isLicensed = true
-  await clock.advance(3_500)
-  expect(await ui.find({ type: 'Text', text: /·  Lava lamp  ·/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /is Pro/ })).toBeUndefined()
 })
 
 test('two hues either side of red shade through red, as on the website, not through green and blue', async () => {
