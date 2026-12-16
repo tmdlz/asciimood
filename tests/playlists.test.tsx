@@ -26,7 +26,7 @@ const LIST = (extra: Record<string, unknown> = {}) => ({ abc123: { name: 'Mix', 
 
 test('a playlist on a state: the next animation each time Claude enters that state, in order', async ($, on) => {
   const clock = host(on, { mode: 'auto', perState: { write: 'pl:abc123' }, isHidingTools: true, playlists: LIST() })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   const seen: string[] = []
@@ -56,7 +56,7 @@ test('a playlist plays only what this device may play; with none of it, the stat
 
 test('a random playlist never plays the same one twice in a row', async ($, on) => {
   const clock = host(on, { mode: 'auto', perState: { write: 'pl:abc123' }, isHidingTools: true, playlists: LIST({ order: 'random', items: ['bolt', 'char-rain'] }) })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   let last = ''

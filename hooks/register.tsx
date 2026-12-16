@@ -619,8 +619,8 @@ export const register: Register = on => {
     prefetch($)
     await $.command.register({
       name: 'asciimood',
-      description: 'Choose your Asciimood animations on asciimood.com (or: link to join your account, chests to open yours; demo, tour, stop to film)',
-      argumentHint: '[link|chests|demo|tour [seconds] [clean]|stop]',
+      description: 'Open your Asciimood chests on asciimood.com (or: setup to choose your animations, link to join your account, logout to leave it; demo, tour, stop to film)',
+      argumentHint: '[setup|link|logout|demo|tour [seconds] [clean]|stop]',
     })
     $.clock.every(TOKEN_REPORT_MS, () => void reportTokens($))
     $.clock.every(Math.round(1000 / FPS), () => void tick($))
@@ -637,12 +637,33 @@ export const register: Register = on => {
     }
     const [verb = '', ...rest] = e.args.trim().toLowerCase().split(/\s+/)
     if (verb === 'link') return { text: await link($) }
-    if (verb === 'chests' || verb === 'coffres') {
+    // 16/12 (Tom: « je veux que ça arrive directement sur les coffres »): /asciimood alone opens the chests; the studio
+    // where the animations are chosen is /asciimood setup
+    if (verb === '' || verb === 'chests' || verb === 'coffres') {
       await ensureDevice($)
       await pull($)
       const url = chests.openUrl ?? `${SITE_URL}/pack/`
       const isOpen = await openInBrowser($, url)
       return { text: `${isOpen ? 'Asciimood: your chests are in the page that just opened.' : 'Asciimood: open your chests here:'}\n${chests.linked ? url : `${SITE_URL}/pack/  (then /asciimood link to play your cards here)`}` }
+    }
+    // 16/12 (Tom: « que le plugin permette de se déconnecter du compte »): this Claude Code leaves the account. The
+    // server needs the site's login to unlink, so the plugin forgets its own id and secret instead: the old id stays
+    // linked to an install that no longer exists, and this one starts over as new. The cards stay on the account.
+    if (verb === 'logout' || verb === 'unlink') {
+      device = ''
+      deviceKey = ''
+      await $.store.set('device', null)
+      await $.store.set('key', null)
+      await takeRemote($, await $.store.get('free'), null)
+      await setChests($, NO_CHESTS)
+      pendingTokens = 0
+      await $.store.set('tokensPending', 0)
+      chosen = INITIAL_PREFS
+      shuffled = undefined
+      await update($, prefs, () => chosen)
+      await $.store.set('prefs', chosen)
+      await ensureDevice($)
+      return { text: 'Asciimood: logged out. This Claude Code is no longer joined to your account and plays the free animations again. Your cards stay on your account: /asciimood link brings them back.' }
     }
     if (verb === 'stop') {
       stopReel()
@@ -666,7 +687,7 @@ export const register: Register = on => {
       isPaneOpen = true
       return { text: opened.isPlaced ? 'Asciimood is filming: /asciimood stop to end.' : 'Asciimood is waiting for a wider terminal.' }
     }
-    if (verb !== '') return { text: `Asciimood is set up on the website now: ${setupUrl()}` }
+    if (verb !== 'setup' && verb !== 'studio') return { text: `Asciimood is set up on the website now: /asciimood setup opens it (${setupUrl()}). /asciimood alone opens your chests.` }
 
     await ensureDevice($)
     const isOpen = await openInBrowser($, setupUrl())
@@ -736,7 +757,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {framed(els, <Raster key="art" columns={W} rows={H} cells={toCells(site.shown ?? frameFor($, site), W, H)} />, W, state)}
-        {statusLine(els, state, detail, '/asciimood to change')}
+        {statusLine(els, state, detail, '/asciimood setup to change')}
         {chestLine(els)}
       </Box>
     )

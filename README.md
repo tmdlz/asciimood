@@ -47,7 +47,7 @@ Desktop app: click **+** next to the prompt box, then **Plugins**, **Add marketp
 | | |
 |---|---|
 | **1. Install** | Paste the command above. |
-| **2. Choose** | Type `/asciimood`. Your studio opens in the browser: pick an animation for each state, one for everything, or shuffle. |
+| **2. Choose** | Type `/asciimood`: your chests open in the browser. `/asciimood setup` opens your studio: pick an animation for each state, one for everything, or shuffle. |
 | **3. Watch** | Ask Claude anything and it plays. No message to send? `/asciimood demo` shows it without using a single token. |
 
 No account for the free animations. The link is an anonymous id the plugin makes for itself, and the page stores only your picks.
@@ -64,8 +64,10 @@ Pick an animation you haven't won and the free one of that state plays instead.
 
 | Command | What it does |
 |---|---|
-| `/asciimood` | Opens your studio to choose animations |
+| `/asciimood` | Opens your chests on asciimood.com |
+| `/asciimood setup` | Opens your studio to choose animations |
 | `/asciimood link` | Joins this Claude Code to your account on asciimood.com, so your cards play here |
+| `/asciimood logout` | Leaves the account: this Claude Code plays the free animations again (your cards stay on your account) |
 | `/asciimood chests` | Opens your chests on asciimood.com, already logged in |
 | `/asciimood demo` | Plays a made-up session with your setup. No model call, no tokens |
 | `/asciimood tour` | Walks the animations you can play, 4 seconds each (`/asciimood tour 6` for 6 seconds, add `clean` to hide the frame) |
@@ -85,7 +87,7 @@ Then restart Claude Code.
 - The animations are drawn locally, inside Claude Code. The plugin does not read your files, and it never sends your code, your prompts or Claude's output anywhere.
 - On first run it makes itself a random id (a UUID, not tied to your name, email or machine). It sends only that id to `asciimood.com` to read your animation picks, and to fetch the animations that are not built into the plugin (five of the free ones, and the cards you won).
 - If you link it to your account (`/asciimood link`), it also keeps a random secret that proves it is the same install, and once a minute it sends the number of tokens Claude Code used (a count, never the content) so they can turn into free chests.
-- `/asciimood`, `/asciimood link` and `/asciimood chests` open a page of asciimood.com in your browser. Nothing else is opened or run.
+- `/asciimood`, `/asciimood setup`, `/asciimood link` and `/asciimood chests` open a page of asciimood.com in your browser. Nothing else is opened or run.
 - The only host it contacts is `asciimood.com`. Full details: [asciimood.com/privacy](https://asciimood.com/privacy/).
 
 ## License

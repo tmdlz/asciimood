@@ -40,7 +40,7 @@ test('a coloured loop from asciimood.com plays in its own colours, through the R
     if (e.url.endsWith('/api/device/state')) return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ linked: true, chests: 0, owned: ['test-flag-halfblock'], catalog: [FLAG], tokens: { bank: 0, per: 100000, today: 0, cap: 3 } }) } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ setup: { mode: 'one', one: 'test-flag-halfblock', perState: {}, isHidingTools: true } }) } }
   })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount({ plugin: 'asciimood', surface: 'terminal', component: 'Spinner', requestId: 'main', props: { word: 'Doodling', message: null, suffix: '…', mode: 'tool-use' }, viewport: { columns: 100, rows: 40 } })
   expect(await ui.find({ type: 'Text', text: /Test flag/ })).toBeDefined()

@@ -47,7 +47,7 @@ test('while a turn runs, the animation fills the window above the prompt', async
   const art = await ui.find({ type: 'Raster', key: 'art' })
   expect(art?.props?.columns).toBe(96)
   expect(art?.props?.rows).toBe(29) // one line under the status for the chests
-  expect(await ui.find({ type: 'Text', text: /\/asciimood to change/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\/asciimood setup to change/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' asciimood ' })).toBeDefined()
 })
 
@@ -63,9 +63,30 @@ test('the animation follows what the agent does', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: 'hit an error' })).toBeDefined()
 })
 
-test('/asciimood opens this device\'s page on asciimood.com and picks up what is saved there', async ($, on) => {
-  const { clock, asked, opened } = host(on, { mode: 'one', one: 'fire', perState: {}, isHidingTools: true })
+test('/asciimood alone opens the chests', async ($, on) => {
+  const { opened } = host(on)
   const said = await $.command.run({ command: 'asciimood', args: '' })
+  expect(opened[0]?.[1]).toMatch(/^https:\/\/asciimood\.com\/pack\//)
+  expect(said.text).toContain('asciimood.com/pack/')
+  expect(said.text).not.toContain('/setup/')
+})
+
+test('/asciimood logout leaves the account: a new id, the free animations, no chests', async ($, on) => {
+  const { opened } = host(on)
+  await $.command.run({ command: 'asciimood', args: 'setup' })
+  const before = String(opened.at(-1)?.[1] ?? '')
+  const said = await $.command.run({ command: 'asciimood', args: 'logout' })
+  expect(said.text).toContain('logged out')
+  await $.command.run({ command: 'asciimood', args: 'setup' })
+  const after = String(opened.at(-1)?.[1] ?? '')
+  expect(before).toContain('#d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
+  expect(after).toMatch(/#d=[0-9a-f-]{36}$/)
+  expect(after).not.toBe(before)
+})
+
+test('/asciimood setup opens this device\'s page on asciimood.com and picks up what is saved there', async ($, on) => {
+  const { clock, asked, opened } = host(on, { mode: 'one', one: 'fire', perState: {}, isHidingTools: true })
+  const said = await $.command.run({ command: 'asciimood', args: 'setup' })
   expect(said.text).toContain('https://asciimood.com/setup/#d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43')
   expect(opened[0]).toEqual(['open', 'https://asciimood.com/setup/#d=0b7c1a52-4d3e-4f7a-9c11-2a6b8e0d5f43'])
 
@@ -82,7 +103,7 @@ test('a setup from the website is checked: unknown animations keep their default
     const { Text } = $.ui.resolve({ surface: 'terminal', component: 'ToolUse' })
     return <Text>engine row</Text>
   })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   // isHidingTools false: the engine draws the row in full.
   const row = await $.ui.mount({ plugin: 'asciimood', surface: 'terminal', component: 'ToolUse', requestId: 'toolu_9', props: ROW })
@@ -175,7 +196,7 @@ test('a card won from a chest plays from the frames asciimood.com sends, and sto
   const DRAGON = { id: 'dragon', name: 'Dragon', note: 'a little dragon', dur: 6, hues: [6, 38] }
   let isOwned = true
   const { clock, asked } = linkedHost(on, { mode: 'one', one: 'dragon', perState: {}, isHidingTools: true }, () => (isOwned ? { owned: ['dragon'], catalog: [DRAGON] } : { owned: [], catalog: [] }))
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Dragon/ })).toBeDefined()
@@ -194,7 +215,7 @@ test('a card won from a chest plays from the frames asciimood.com sends, and sto
 test('a card for a drawing built into the plugin unlocks that one alone, not the whole library', async ($, on) => {
   let owned: string[] = []
   const { clock } = linkedHost(on, { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, () => ({ owned, catalog: [] }))
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Lava lamp is in chests/ })).toBeDefined()
@@ -226,7 +247,7 @@ test('offline, the cards last known keep playing', async ($, on) => {
 
 test('the line under the animation: chests waiting (a link that opens the site logged in) and the tokens toward the next one', async ($, on) => {
   const { clock } = linkedHost(on, { mode: 'auto', perState: {}, isHidingTools: true }, () => ({ owned: [], catalog: [], chests: 3 }))
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /3 chests to open/ })).toBeDefined()
@@ -242,7 +263,7 @@ test('tokens used are counted from each turn and reported once a minute', async 
   on('session.start', async (_, e) => ({ value: e, cwd: '/tmp' }))
   on('ui.blit', async () => ({ value: {} }))
   await $.session.start({ cwd: '/tmp' }) // starts the minute clock of the reports
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const usage = { input_tokens: 1_000, output_tokens: 3_000, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 4_000, model: 'claude' }
   await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage } as never)
@@ -312,7 +333,7 @@ test('a free animation added on asciimood.com since this release plays on any de
     const body = { setup: { mode: 'one', one: 'golden-whistle', perState: {}, isHidingTools: true }, free: { catalog: [GULLY] } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
   })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Golden whistle/ })).toBeDefined()
@@ -342,7 +363,7 @@ test('only seven animations are free: a built-in one outside them needs its card
     const body = { setup: { mode: 'one', one: 'lava', perState: {}, isHidingTools: true }, free: { catalog: FREE7 } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
   })
-  await $.command.run({ command: 'asciimood', args: '' })
+  await $.command.run({ command: 'asciimood', args: 'setup' })
   await clock.advance(3_500)
   const ui = await $.ui.mount(SPINNER)
   expect(await ui.find({ type: 'Text', text: /Lava lamp is in chests: \/asciimood chests/ })).toBeDefined()
