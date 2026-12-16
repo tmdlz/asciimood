@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Asciimood: ASCII animations for Claude Code" width="100%">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/banner.png">
+    <img src="assets/banner.gif" alt="Asciimood: collectible animations for Claude Code" width="100%">
+  </picture>
 </p>
 
 <p align="center">
